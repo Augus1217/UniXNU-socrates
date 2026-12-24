@@ -9,7 +9,7 @@
 //    up by -8.83 pt (11.33 -> 2.5 pt) in upright portrait to cover the punch-hole camera.
 // 2. Status bar (STUIStatusBar):
 //    Shift leading (clock) left up to 42 pt & up 8 pt, and trailing (battery/Wi-Fi)
-//    right up to 42 pt & up 8 pt in portrait, clamped to an 18 pt screen-edge margin
+//    right up to 54 pt & up 8 pt in portrait, clamped to an 18 pt screen-edge margin
 //    so expanding Dynamic Island never pushes clock/battery off-screen.
 // 3. Keyboard dictation availability storm fix (UIDictationConnection /
 //    UISystemKeyboardDockController):
@@ -29,7 +29,8 @@
 
 static const CGFloat kIslandTopPt = 2.5;         // Target Dynamic Island top edge (~7.5 px)
 static const CGFloat kIslandShiftYPt = -8.83;    // Uniform upward shift (11.33 -> 2.5 pt)
-static const CGFloat kStatusShiftXPt = 42.0;     // Max clock left / battery right shift
+static const CGFloat kLeadingShiftXPt = 42.0;
+static const CGFloat kTrailingShiftXPt = 54.0;
 static const CGFloat kStatusShiftYPt = -8.0;     // Status bar up by 8 pt to align with Island
 static const CGFloat kStatusEdgeMarginPt = 18.0; // Min distance from left/right screen edge
 
@@ -232,26 +233,105 @@ static void shiftDisplayItemsClamped(id statusBar, NSDictionary *regions, NSStri
         : CGAffineTransformMakeTranslation(dx, dy);
     SEL setXfSel = sel_registerName("setTransform:");
     for (id v in views) {
-        if ([v respondsToSelector:setXfSel]) {
+        if ([v respondsToSelector:setXfSel] && !CGAffineTransformEqualToTransform(getTransform(v), xf)) {
             ((void (*)(id, SEL, CGAffineTransform))objc_msgSend)(v, setXfSel, xf);
         }
     }
 }
 
-static void hookedStatusBarLayout(id self, SEL _cmd) {
-    origStatusBarLayout(self, _cmd);
+static void applyStatusBarOffsets(id self) {
     @try {
         CGSize sz = getBounds(self).size;
         id regionsObj = getObj(self, "regions");
         if (![regionsObj isKindOfClass:[NSDictionary class]]) return;
         NSDictionary *regions = (NSDictionary *)regionsObj;
         if (sz.width >= 320.0 && sz.width <= 540.0) {
-            shiftDisplayItemsClamped(self, regions, @"leading", -kStatusShiftXPt, kStatusShiftYPt, sz.width);
-            shiftDisplayItemsClamped(self, regions, @"trailing", kStatusShiftXPt, kStatusShiftYPt, sz.width);
+            shiftDisplayItemsClamped(self, regions, @"leading", -kLeadingShiftXPt, kStatusShiftYPt, sz.width);
+            shiftDisplayItemsClamped(self, regions, @"trailing", kTrailingShiftXPt, kStatusShiftYPt, sz.width);
         } else {
             shiftDisplayItemsClamped(self, regions, @"leading", 0.0, 0.0, sz.width);
             shiftDisplayItemsClamped(self, regions, @"trailing", 0.0, 0.0, sz.width);
         }
+    } @catch (__unused NSException *e) {}
+}
+
+// A Focus item may be attached after the initial layout. Remember live bars
+// weakly and reconcile once UIKit has finished updating the region's items.
+static NSHashTable *liveBars;
+static BOOL refreshPending;
+
+static void scheduleStatusRefresh(void) {
+    if (refreshPending) return;
+    refreshPending = YES;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 120 * NSEC_PER_MSEC),
+                   dispatch_get_main_queue(), ^{
+        @try {
+            for (id bar in liveBars.allObjects) {
+                if (getObj(bar, "window")) applyStatusBarOffsets(bar);
+                else [liveBars removeObject:bar];
+            }
+        } @finally {
+            refreshPending = NO;
+        }
+    });
+}
+
+static void rememberBar(id bar) {
+    if (!liveBars) liveBars = [NSHashTable weakObjectsHashTable];
+    if (![liveBars containsObject:bar]) {
+        [liveBars addObject:bar];
+        scheduleStatusRefresh();
+    }
+}
+
+static void hookedStatusBarLayout(id self, SEL _cmd) {
+    origStatusBarLayout(self, _cmd);
+    rememberBar(self);
+    applyStatusBarOffsets(self);
+}
+
+static void (*origBarMoved)(id, SEL);
+static void hookedBarMoved(id self, SEL _cmd) {
+    origBarMoved(self, _cmd);
+    if (getObj(self, "window")) {
+        rememberBar(self);
+        scheduleStatusRefresh();
+    } else [liveBars removeObject:self];
+}
+
+// Only run this bounded search at startup/activation, never during a pan.
+static void findBars(id view, Class cls, unsigned depth, unsigned *budget) {
+    if (!*budget || depth > 14) return;
+    --*budget;
+    if ([view isKindOfClass:cls]) {
+        rememberBar(view);
+        return;
+    }
+    for (id sub in getObj(view, "subviews")) {
+        if (!*budget) break;
+        findBars(sub, cls, depth+1, budget);
+    }
+}
+
+static void refreshExistingBars(void) {
+    @try {
+        Class cls = objc_getClass("STUIStatusBar");
+        if (!cls) return;
+        Class wc = objc_getClass("UIWindow");
+        SEL all = sel_registerName("allWindowsIncludingInternalWindows:onlyVisibleWindows:");
+        NSMutableOrderedSet *windows = [NSMutableOrderedSet orderedSet];
+        if ([wc respondsToSelector:all]) {
+            id list = ((id (*)(Class, SEL, BOOL, BOOL))objc_msgSend)(wc, all, YES, NO);
+            for (id w in list) [windows addObject:w];
+        }
+        id app = getObj(objc_getClass("UIApplication"), "sharedApplication");
+        for (id scene in getObj(app, "connectedScenes"))
+            for (id w in getObj(scene, "windows")) [windows addObject:w];
+        for (id w in windows) {
+            unsigned budget = 300;
+            findBars(w, cls, 0, &budget);
+        }
+        scheduleStatusRefresh();
     } @catch (__unused NSException *e) {}
 }
 
@@ -325,9 +405,11 @@ static void installHooks(void) {
     if (!gStatusBarHooked) {
         Class cls = objc_getClass("STUIStatusBar");
         if (cls) {
-            hookClassMethodSafe(cls, sel_registerName("layoutSubviews"),
+            gStatusBarHooked = hookClassMethodSafe(cls, sel_registerName("layoutSubviews"),
                                 (IMP)hookedStatusBarLayout, (IMP *)&origStatusBarLayout);
-            gStatusBarHooked = YES;
+            if (gStatusBarHooked)
+                hookClassMethodSafe(cls, sel_registerName("didMoveToWindow"),
+                                    (IMP)hookedBarMoved, (IMP *)&origBarMoved);
         }
     }
     if (!gContainerHooked) {
@@ -354,6 +436,7 @@ static void installHooks(void) {
             gCurtainVCHooked = YES;
         }
     }
+    refreshExistingBars();
     installDictationStormFix();
     sweepAllSystemApertureWindows();
 }
@@ -363,11 +446,25 @@ __attribute__((constructor)) static void socratesUIInit(void) {
         if (!objc_getClass("UIWindow")) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             installHooks();
+            NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+            for (NSString *name in @[@"UIApplicationDidBecomeActiveNotification",
+                                     @"UIApplicationProtectedDataDidBecomeAvailable",
+                                     @"UISceneDidActivateNotification"]) {
+                [nc addObserverForName:name object:nil queue:[NSOperationQueue mainQueue]
+                            usingBlock:^(__unused NSNotification *note) {
+                    if (!refreshPending) refreshExistingBars();
+                }];
+            }
         });
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(500 * NSEC_PER_MSEC)),
                        dispatch_get_main_queue(), ^{
             installHooks();
         });
+        if ([[NSProcessInfo processInfo].processName isEqualToString:@"SpringBoard"]) {
+            for (int delay = 5; delay <= 20; delay *= 2)
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * (int64_t)NSEC_PER_SEC),
+                               dispatch_get_main_queue(), ^{ installHooks(); });
+        }
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2000 * NSEC_PER_MSEC)),
                        dispatch_get_main_queue(), ^{
             installHooks();

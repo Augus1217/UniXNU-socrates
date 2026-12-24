@@ -1,0 +1,27 @@
+diff --git a/NativeHidInput.cpp b/NativeHidInput.cpp
+index 3fd7633..fbdf9a4 100644
+--- a/NativeHidInput.cpp
++++ b/NativeHidInput.cpp
+@@ -97,6 +97,13 @@ enum {kSlots=256,kDispatch=198,kGetType=18,kGetInteger=23,kSetInteger=24,kGetFix
+ enum : uint32_t {kDigitizer=11,kX=0xB0000,kY=0xB0001,kIndex=0xB0005,kMask=0xB0007,kTouch=0xB0009,kMaskTouch=2,kFromEdgeTip=0x800};
+ // 48 panel pixels of 3048 x 2032 (the sweet reference uses 48 px), in the driver's normalised IOFixed coordinates.
+ static const int32_t kEdgeX=48*65536/3048,kEdgeY=48*65536/2032;
++// Socrates portrait: extend only the notification side to 36 pt at 3x.
++// Keep the reported coordinates and the right, side and home edges unchanged.
++static constexpr bool startsAtEdge(int32_t x, int32_t y) {
++    return x<kEdgeX || x>65536-kEdgeX || y<kEdgeY || y>65536-kEdgeY ||
++           (x < 65536*3/5 && y < 108*65536/3200);
++}
++
+ #if __has_feature(ptrauth_calls)
+ static void (*originalDispatch)(IOService *,OSObject *,IOOptionBits);
+ #else
+@@ -136,7 +143,7 @@ static bool mark(void *child) {
+     const bool touch=call<int32_t,uint32_t,IOOptionBits>(child,kGetInteger,kDivGetInteger,kTouch,0)!=0;
+     if((mask&kMaskTouch) && touch) {   // the contact begins: its position now decides
+         const int32_t x=call<int32_t,uint32_t,IOOptionBits>(child,kGetFixed,kDivGetFixed,kX,0),y=call<int32_t,uint32_t,IOOptionBits>(child,kGetFixed,kDivGetFixed,kY,0);
+-        fromEdge[index]=x<kEdgeX || x>65536-kEdgeX || y<kEdgeY || y>65536-kEdgeY;
++        fromEdge[index]=startsAtEdge(x,y);
+         native_touch_edge_stats[1]=native_touch_edge_stats[1]+1;
+         if(fromEdge[index])native_touch_edge_stats[2]=native_touch_edge_stats[2]+1;
+     }
