@@ -533,13 +533,15 @@ void mpssTftpRx(void *, QcomQrtr *, uint32_t port, uint32_t node, uint32_t from_
 void mpssServlocReceive(void *, QcomQrtr *router, uint32_t port, uint32_t node,
                         uint32_t from, const uint8_t *data, uint32_t length) {
     static const char *const modemServices[] = {"gps/gps_service", nullptr};
-    static const char *const audioServices[] = {"avtimer/avtimer", nullptr};
+    static const char *const audioServices[] = {"avs/audio", "avtimer/avtimer", nullptr};
     static const QcomPdDomain domains[] = {
-        {"msm/modem/root_pd", 180u, modemServices},
-        {"msm/adsp/audio_pd", 74u, audioServices},
+        {"msm/modem/root_pd",   180u, modemServices},
+        {"msm/adsp/audio_pd",    74u, audioServices},
+        {"msm/adsp/root_pd",     74u, nullptr},
+        {"msm/adsp/charger_pd",  74u, nullptr},
     };
     uint8_t out[512];
-    const uint32_t n = qcom_servloc_answer(domains, 2, data, length, out, sizeof out);
+    const uint32_t n = qcom_servloc_answer(domains, 4, data, length, out, sizeof out);
     socrates_mpss_host_svc[0] = socrates_mpss_host_svc[0] + 1;
     if (n && !qcom_qrtr_send_data(router, port, node, from, out, n))
         socrates_mpss_host_svc[1] = socrates_mpss_host_svc[1] + 1;
