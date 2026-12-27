@@ -255,6 +255,14 @@ void socrates_ims_configure(int (*send_fn)(uint32_t, uint32_t, uint32_t, const v
     native_xigua_ims[0] = 1;
     native_xigua_ims2[0] = 1;
     native_xigua_dcm[0] = 1;
+    native_xigua_voice[0] = 1;
+    native_xigua_voice[36] = 1;
+    native_xigua_voice[37] = -1;
+    for (unsigned i = 7u; i < 28u; ++i) native_xigua_voice[i] = -1;
+    native_xigua_voice2[0] = 1;
+    native_xigua_voice2[36] = 1;
+    native_xigua_voice2[37] = -1;
+    for (unsigned i = 7u; i < 28u; ++i) native_xigua_voice2[i] = -1;
     xiguaAdmitted = true;
     if (!xiguaEpoch) xiguaEpoch = 1ull;
     native_xigua_dcm[1] = (radioPeers[3].port && radioPeers[3].node == gRemoteNode) ? 1 : 0;
