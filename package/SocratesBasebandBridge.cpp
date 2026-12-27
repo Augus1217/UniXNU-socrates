@@ -6,7 +6,12 @@
 #include <sys/errno.h>
 #include <sys/kauth.h>
 #include <IOKit/IOLib.h>
+#include <kern/clock.h>
 #include "QcomBaseband.h"
+#include "QcomQrtr.h"
+#include "QcomModemQrtr.h"
+#include "QcomModemWdsSession.h"
+#include "XiguaImsDcmActivation.h"
 #include "SocratesMpssStatus.h"
 #include "MarbleRadioStatus.h"
 
@@ -17,8 +22,8 @@ volatile uint32_t native_xigua_abp[24] = { 1 };
 volatile int32_t native_xigua_auto[8] = { 1 };
 volatile uint32_t native_xigua_data[24] = { 1 };
 volatile uint32_t native_xigua_dds[24] = { 1 };
-volatile int32_t native_xigua_ims[36] = { 0 };
-volatile int32_t native_xigua_ims2[36] = { 0 };
+volatile int32_t native_xigua_ims[36] = { 1 };
+volatile int32_t native_xigua_dcm[20] = { 1 };
 volatile int32_t native_xigua_link[32] = { 1 };
 volatile int32_t native_xigua_lte[8];
 volatile int32_t native_xigua_nas[16] = { 1 };
@@ -204,6 +209,88 @@ void socrates_bb_deliver_ip(uint32_t mux, const uint8_t *ip, uint32_t length, ui
 {
     __atomic_fetch_add(&native_xigua_wan[14], 1u, __ATOMIC_RELAXED);
     if (gSocratesDataRx) gSocratesDataRx(mux, ip, length, ip_version);
+}
+
+} // extern "C"
+
+// Dual-SIM IMS DCM bearer host (QMI service 0x302 on port 0x400b; WDS clients 0x4311..0x43ff;
+// dedicated QMAP mux 5 = SIM 1, mux 6 = SIM 2 outside CommCenter's pdp_ip0..3).
+namespace {
+constexpr uint32_t kImsDcmPort = 0x400bu;
+constexpr uint32_t kFatal = 1u << 31;
+static struct { uint32_t node, port; } radioPeers[4];
+static uint32_t gRemoteNode = QCOM_QRTR_NODE_BROADCAST;
+static uint32_t gSlave = 0;
+static bool xiguaAdmitted = false;
+static uint64_t xiguaEpoch = 0;
+static int (*gImsSend)(uint32_t, uint32_t, uint32_t, const void *, uint32_t);
+static void (*gImsDelClient)(uint32_t);
+
+static uint64_t mft_ms() {
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000ull;
+}
+
+static int qrtrEmit(uint32_t /*type*/, uint32_t local, uint32_t node, uint32_t port,
+                    const void *body, uint32_t len) {
+    if (!gImsSend || !body || !len) return ENETDOWN;
+    return gImsSend(local, node, port, body, len);
+}
+
+static void basebandQrtrDelClient(uint32_t local) {
+    if (gImsDelClient) gImsDelClient(local);
+}
+} // namespace
+
+#include "QcomImsBearer.inc"
+
+extern "C" {
+
+void socrates_ims_configure(int (*send_fn)(uint32_t, uint32_t, uint32_t, const void *, uint32_t),
+                            void (*del_fn)(uint32_t))
+{
+    gImsSend = send_fn;
+    gImsDelClient = del_fn;
+    native_xigua_ims[0] = 1;
+    native_xigua_ims2[0] = 1;
+    native_xigua_dcm[0] = 1;
+    xiguaAdmitted = true;
+    if (!xiguaEpoch) xiguaEpoch = 1ull;
+    native_xigua_dcm[1] = (radioPeers[3].port && radioPeers[3].node == gRemoteNode) ? 1 : 0;
+}
+
+void socrates_ims_server(uint32_t service, uint32_t node, uint32_t port, int added)
+{
+    if (service != 1u) return; // QMI WDS
+    if (added) {
+        gRemoteNode = node;
+        radioPeers[3] = { node, port };
+    } else if (radioPeers[3].node == node && radioPeers[3].port == port) {
+        radioPeers[3] = { 0, 0 };
+    }
+    native_xigua_dcm[1] = (xiguaAdmitted && radioPeers[3].port && radioPeers[3].node == gRemoteNode) ? 1 : 0;
+}
+
+void socrates_ims_request(uint32_t src_node, uint32_t src_port, const uint8_t *body, uint32_t len)
+{
+    if (!xiguaAdmitted || !body || !len) return;
+    QmQrtrQmiMessage m = {};
+    if (marbleQmiView(body, len, m))
+        (void)qcomIms::request(src_node, src_port, m);
+}
+
+void socrates_ims_qrtr(uint32_t dst_port, uint32_t src_node, uint32_t src_port,
+                       const uint8_t *body, uint32_t len)
+{
+    if (!xiguaAdmitted || !body || !len) return;
+    qcomIms::receive(dst_port, src_node, src_port, body, len);
+}
+
+void socrates_ims_poll(void)
+{
+    if (!xiguaAdmitted || !native_xigua_ims[0]) return;
+    qcomIms::poll();
 }
 
 } // extern "C"

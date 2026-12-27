@@ -39,6 +39,12 @@ void socrates_radio_sample(unsigned, const SocratesMpssQuery *, const uint8_t *,
 void socrates_cc_snapshot(void) __attribute__((weak_import));
 void coachz_baseband_report(unsigned) __attribute__((weak_import));
 void coachz_baseband_poll(void) __attribute__((weak_import));
+void socrates_ims_configure(int (*)(uint32_t, uint32_t, uint32_t, const void *, uint32_t),
+                            void (*)(uint32_t)) __attribute__((weak_import));
+void socrates_ims_server(uint32_t, uint32_t, uint32_t, int) __attribute__((weak_import));
+void socrates_ims_request(uint32_t, uint32_t, const uint8_t *, uint32_t) __attribute__((weak_import));
+void socrates_ims_qrtr(uint32_t, uint32_t, uint32_t, const uint8_t *, uint32_t) __attribute__((weak_import));
+void socrates_ims_poll(void) __attribute__((weak_import));
 void xigua_baseband_control_context(uint64_t, unsigned, uint64_t) __attribute__((weak_import));
 int socrates_ipa_shared_noc_vote(bool enabled) __attribute__((weak_import));
 /* Snapshot files loaded, service added, requests, errors, replies refused. */
@@ -71,6 +77,19 @@ void mpssBbSend(uint32_t local_port, uint32_t node, uint32_t port, const void *m
     }
 }
 
+int mpssImsSend(uint32_t local_port, uint32_t node, uint32_t port, const void *msg, uint32_t len) {
+    if (!gMpss || !msg || !len) return ENETDOWN;
+    const int rc = qcom_qrtr_send_data(&gMpss->link.qrtr, local_port, node, port,
+                                       static_cast<const uint8_t *>(msg), len);
+    if (!rc && &socrates_mpss_bb) socrates_mpss_bb[5] = socrates_mpss_bb[5] + 1;
+    return rc ? EAGAIN : 0;
+}
+
+void mpssImsDcmRx(void *, QcomQrtr *, uint32_t /*port*/, uint32_t node, uint32_t from_port,
+                  const uint8_t *data, uint32_t length) {
+    if (&socrates_ims_request) socrates_ims_request(node, from_port, data, length);
+}
+
 void mpssBbDelClient(uint32_t) {}
 
 void mpssBbServiceHook(void *ctx, QcomQrtr *q, uint32_t service, uint32_t instance,
@@ -81,9 +100,11 @@ void mpssBbServiceHook(void *ctx, QcomQrtr *q, uint32_t service, uint32_t instan
     if (!gMpssBbConfigured) return;
     if (added) {
         if (&coachz_baseband_new_server) coachz_baseband_new_server(service, instance, node, port);
+        if (&socrates_ims_server) socrates_ims_server(service, node, port, 1);
         if (&socrates_mpss_bb) socrates_mpss_bb[2] = socrates_mpss_bb[2] + 1;
     } else {
         if (&coachz_baseband_del_server) coachz_baseband_del_server(service, node, port);
+        if (&socrates_ims_server) socrates_ims_server(service, node, port, 0);
         if (&socrates_mpss_bb) socrates_mpss_bb[3] = socrates_mpss_bb[3] + 1;
     }
 }
@@ -103,6 +124,7 @@ void mpssEnsureBasebandBridge() {
         native_xigua_wan[7] = 2u; native_xigua_wan[8] = 2u;
     }
     coachz_baseband_configure(mpssBbSend, mpssBbDelClient);
+    if (&socrates_ims_configure) socrates_ims_configure(mpssImsSend, mpssBbDelClient);
     if (&socrates_cellular_service_start) socrates_cellular_service_start();
     gMpssBbConfigured = true;
     if (&socrates_mpss_bb) socrates_mpss_bb[1] = 1u;
@@ -112,6 +134,8 @@ void mpssEnsureBasebandBridge() {
         for (uint32_t i = 0; i < q.remote_count; ++i) {
             coachz_baseband_new_server(q.remote[i].service, q.remote[i].instance,
                                        q.remote[i].node, q.remote[i].port);
+            if (&socrates_ims_server)
+                socrates_ims_server(q.remote[i].service, q.remote[i].node, q.remote[i].port, 1);
             if (&socrates_mpss_bb) socrates_mpss_bb[2] = socrates_mpss_bb[2] + 1;
         }
     }
@@ -485,6 +509,11 @@ void mpssTftpLog(void *, const char *op, const char *path, uint32_t, uint32_t) {
 void mpssTftpRx(void *, QcomQrtr *, uint32_t port, uint32_t node, uint32_t from_port,
                 const uint8_t *data, uint32_t length) {
 #ifndef SOCRATES_MPSS_CONTROL_ONLY
+    if (gMpssBbConfigured && port >= 0x4311u && port <= 0x43ffu && &socrates_ims_qrtr) {
+        if (&socrates_mpss_bb) socrates_mpss_bb[4] = socrates_mpss_bb[4] + 1;
+        socrates_ims_qrtr(port, node, from_port, data, length);
+        return;
+    }
     if (gMpssBbConfigured && port >= 0x4100u && port < 0x8000u && &coachz_baseband_qrtr) {
         if (&socrates_mpss_bb) socrates_mpss_bb[4] = socrates_mpss_bb[4] + 1;
         (void)coachz_baseband_qrtr(port, node, from_port, data, length);
@@ -639,10 +668,14 @@ int mpssConfigureLink(void *, SocratesMpssLink *link) {
     constexpr uint32_t kRmtfsPort = 0x4002;
     constexpr uint32_t kDhmsPort = 0x4008;
     constexpr uint32_t kSsreqPort = 0x4009;
+    constexpr uint32_t kImsDcmPort = 0x400b;
     (void)qcom_qrtr_add_service(&link->qrtr, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE,
                                 kServlocPort, mpssServlocReceive, link);
     (void)qcom_qrtr_add_service(&link->qrtr, 0x34u, 0x101u, kDhmsPort, mpssDhmsReceive, link);
     (void)qcom_qrtr_add_service(&link->qrtr, 0x35u, 0x1001u, kSsreqPort, mpssSsreqReceive, link);
+#ifndef SOCRATES_MPSS_CONTROL_ONLY
+    (void)qcom_qrtr_add_service(&link->qrtr, 0x302u, 1u, kImsDcmPort, mpssImsDcmRx, link);
+#endif
     const int rc = qcom_qrtr_add_service(&link->qrtr, SocratesRmtfsService, 1, kRmtfsPort,
                                         mpssRmtfsReceive, link);
     if (!rc) socrates_mpss_rmtfs_stats[1] = 1;
@@ -1205,6 +1238,7 @@ void pollSocratesMpss() {
         socrates_mpss_status_poll(&gMpssStatus, &gMpss->link.qrtr, ns / 1000000);
 #ifndef SOCRATES_MPSS_CONTROL_ONLY
         if (pollBridge) {
+            if (&socrates_ims_poll) socrates_ims_poll();
             coachz_baseband_poll();
             static unsigned lastSnapshot, lastReport;
             const unsigned second = (unsigned)(ns / 1000000000ull);
