@@ -55,6 +55,7 @@
 
 extern "C" {
 char native_cpufreq_row[120];
+volatile unsigned soc_tcs_diag[7];
 volatile uint32_t native_cpufreq_stage;
 // Mode 4, per domain over the last 10 s: level changes, mean MHz, mean busy % of the busiest CPU
 volatile uint32_t native_cpufreq_gov[9];
@@ -73,7 +74,7 @@ volatile uint32_t native_cpufreq_ramp[9];
 struct native_cpufreq_rec {uint64_t abs; uint16_t vote_mhz[3], state_mhz[3], busy_pm[3]; uint16_t flags; uint32_t reserved;};
 struct native_cpufreq_rec *native_cpufreq_ring;
 volatile uint32_t native_cpufreq_count;
-volatile uint32_t sheng_bright_save = 1u;
+volatile uint32_t sheng_bright_save = 0u;
 extern volatile uint32_t native_adreno_method_stats[22][4] __attribute__((weak_import));
 uint32_t native_adreno_submit_count(void) __attribute__((weak_import));
 extern volatile uint32_t native_hid_input_events[8] __attribute__((weak_import));
@@ -596,6 +597,8 @@ void reclaimMemBcmInFlight() {
     gMemBcm.acvVote = gMemBcm.pendingAcv;
     gMemBcm.ipaApplied = gMemBcm.ipaPending;
     ++gMemBcm.sends;
+    soc_tcs_diag[0]=0;
+    soc_tcs_diag[1]=gMemBcm.sends;
     gMemBcm.inFlight = false;
     gMemBcm.inFlightCmds = 0;
     sm8550_apps_smmu_unlock();
@@ -674,12 +677,14 @@ bool sendMemBcmTier(uint32_t tier) {
             vals[j] = encodeBcmCmd(voteX[j], voteY[j], commit);
         }
     }
+    soc_tcs_diag[0]=1;
     AppsSmmuLock tcsOwner;
     if (!tcsOwner.ready()) return false;
     QcomRpmhWrite writes[24];
     const unsigned n = qcom_rpmh_active_request(&gMemBcm.layout, kRscSharedTcs, addrs, vals, count, writes, 24);
     if (!n) return false;
     for (unsigned i = 0; i < n; ++i) wr32(gMemBcm.rscVa, kRscTcsOffset + writes[i].offset, writes[i].value);
+    soc_tcs_diag[0]=2;
     gMemBcm.inFlight = true;
     gMemBcm.inFlightCmds = count;
     gMemBcm.pendingTier = tier;
@@ -698,7 +703,19 @@ bool sendMemBcmTier(uint32_t tier) {
         IOSleep(1);
         done = memBcmTcsComplete(count);
     }
-    if (!done) return false;
+    if (!done) {
+        const auto &r=gMemBcm.layout;
+        const auto base=kRscTcsOffset+r.tcs_stride*kRscSharedTcs;
+        soc_tcs_diag[2]=soc_tcs_diag[2]+1;
+        soc_tcs_diag[3]=rd32(gMemBcm.rscVa,kRscTcsOffset+r.irq_status);
+        soc_tcs_diag[4]=rd32(gMemBcm.rscVa,base+r.status);
+        soc_tcs_diag[5]=rd32(gMemBcm.rscVa,base+r.cmd_enable);
+        unsigned mask=0;
+        for (unsigned i=0;i<count;++i)
+            if (rd32(gMemBcm.rscVa,base+r.cmd_stride*i+r.cmd_data+4u)&(1u<<16)) mask|=1u<<i;
+        soc_tcs_diag[6]=mask;
+        return false;
+    }
     reclaimMemBcmInFlight();
     return true;
 }

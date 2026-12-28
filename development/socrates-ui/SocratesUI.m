@@ -17,7 +17,7 @@
 //    (2 s window) and guard/debounce updateDockItemsVisibility (250 ms + re-entrancy
 //    guard) to prevent the 96-98% main-thread CPU storm in foreground apps when the
 //    software keyboard is presented.
-// Links ONLY Foundation + CoreGraphics so non-UIKit daemons stay untouched.
+// Links Foundation, IOKit and CoreGraphics so non-UIKit daemons stay untouched.
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <objc/runtime.h>
@@ -441,6 +441,8 @@ static void installHooks(void) {
     sweepAllSystemApertureWindows();
 }
 
+#include "Slider.inc"
+
 __attribute__((constructor)) static void socratesUIInit(void) {
     @autoreleasepool {
         if (!objc_getClass("UIWindow")) return;
@@ -460,7 +462,16 @@ __attribute__((constructor)) static void socratesUIInit(void) {
                        dispatch_get_main_queue(), ^{
             installHooks();
         });
-        if ([[NSProcessInfo processInfo].processName isEqualToString:@"SpringBoard"]) {
+        NSString *process=[NSProcessInfo processInfo].processName;
+        BOOL spring=[process isEqualToString:@"SpringBoard"];
+        if ([process isEqualToString:@"Preferences"]) {
+            if ([NSThread isMainThread]) socSettingsStart();
+            else dispatch_async(dispatch_get_main_queue(), ^{socSettingsStart();});
+        }
+        if (spring || [process isEqualToString:@"ControlCenter"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{ socBrightnessStart(spring); });
+        }
+        if (spring) {
             for (int delay = 5; delay <= 20; delay *= 2)
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * (int64_t)NSEC_PER_SEC),
                                dispatch_get_main_queue(), ^{ installHooks(); });

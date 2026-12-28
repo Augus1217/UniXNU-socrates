@@ -11,7 +11,7 @@
 /* [0] stage (1 channel registered, 2 link up, 3 the DSP's hello, negative: registration failed), [1] packets in, [2] data packets in,
  * [3] bad packets, [4] packets out, [5] sends refused, [6] locator requests, [7] locator answers, [8] the DSP's node, [9] services the
  * DSP announced, [10] link ups, [11] link downs, [12] data for ports we do not have, [13] the last locator request's service name
- * length | its first byte << 8 */
+ * length | its first byte << 8, [14] RESUME_TX flow-control acks sent */
 volatile int32_t native_qrtr_stats[16];
 /* the services the DSP announced, as service:instance in hex */
 char native_qrtr_text[96];
@@ -19,6 +19,8 @@ char native_qrtr_text[96];
 enum {kLocalNode = 1, kLocatorPort = 1};
 
 static const char *const kAudio[] = {"avs/audio", NULL};
+static const char *const kRoot[] = {"kernel/elf_loader", "diag/diag", NULL};
+static const char *const kCharger[] = {"charger/charger", NULL};
 static const char *const kGps[] = {"gps/gps_service", NULL};
 static const char *const kSensors[] = {"sns/sensors", "qsh/sensors", "sensors/registry", NULL};
 static const QcomPdDomain kDomains[] = {
@@ -26,20 +28,33 @@ static const QcomPdDomain kDomains[] = {
     {"msm/adsp/sensor_pd", 74, NULL},    {"msm/cdsp/root_pd", 76, NULL}, {"msm/modem/root_pd", 180, kGps},
 };
 static const QcomPdDomain kDomainsAls[] = {
-    {"msm/adsp/audio_pd", 74, kAudio},      {"msm/adsp/root_pd", 74, NULL}, {"msm/adsp/charger_pd", 74, NULL},
-    {"msm/adsp/sensor_pd", 74, kSensors},   {"msm/cdsp/root_pd", 76, NULL}, {"msm/modem/root_pd", 180, kGps},
+    {"msm/adsp/audio_pd", 74, kAudio},      {"msm/adsp/root_pd", 74, kRoot}, {"msm/adsp/charger_pd", 74, kCharger},
+    {"msm/adsp/sensor_pd", 74, kSensors},   {"msm/cdsp/root_pd", 76, NULL},  {"msm/modem/root_pd", 180, kGps},
 };
 
 extern void sheng_als_attach(void) __attribute__((weak_import));
 extern int sheng_als_enabled(void) __attribute__((weak_import));
+extern void sheng_tftp_attach(void) __attribute__((weak_import));
+extern void sheng_fastrpc_start(void) __attribute__((weak_import));
 
+#include "sensors/announce.h"
+volatile uint32_t soc_sensor_boot[16];
+extern uint64_t sheng_als_now_ms(void);
+_Static_assert(sizeof(QcomQrtr)==0xa98, "Socrates QRTR layout");
 static QcomQrtr gQrtr;
 static ShengAdspChannel *gChannel;
+static volatile uint32_t gServlocAns;
 
 static int send(void *context, const uint8_t *packet, uint32_t length)
 {
     (void)context;
-    return sheng_adsp_send(gChannel, packet, length) ? -1 : 0;
+    if (sheng_adsp_send(gChannel,packet,length)) return -1;
+    uint32_t msg[13];
+    if (&sheng_als_enabled && sheng_als_enabled() && socAnnouncement(packet,length,msg)) {
+        const unsigned failed=sheng_adsp_send(gChannel,msg,sizeof msg)!=0;
+        __atomic_add_fetch(&soc_sensor_boot[failed],1u,__ATOMIC_RELAXED);
+    }
+    return 0;
 }
 
 static void hex(char *out, unsigned *at, unsigned cap, uint32_t value)
@@ -52,6 +67,11 @@ static void hex(char *out, unsigned *at, unsigned cap, uint32_t value)
 
 static void counters(void)
 {
+    const uint32_t has_sns=native_qrtr_stats[0]>=2 && qcom_qrtr_find_remote(&gQrtr,400u)>=0;
+    if (soc_sensor_boot[4]!=has_sns) {
+        soc_sensor_boot[4]=has_sns;
+        __atomic_add_fetch(&soc_sensor_boot[has_sns ? 2 : 3],1u,__ATOMIC_RELAXED);
+    }
     native_qrtr_stats[1] = (int32_t)gQrtr.rx_packets;
     native_qrtr_stats[2] = (int32_t)gQrtr.rx_data;
     native_qrtr_stats[3] = (int32_t)gQrtr.rx_bad;
@@ -60,6 +80,7 @@ static void counters(void)
     native_qrtr_stats[8] = gQrtr.hello_received ? (int32_t)gQrtr.remote_node : -1;
     native_qrtr_stats[9] = (int32_t)gQrtr.remote_count;
     native_qrtr_stats[12] = (int32_t)gQrtr.rx_unrouted;
+    native_qrtr_stats[14] = (int32_t)gQrtr.resumes_sent;
     if (gQrtr.hello_received && native_qrtr_stats[0] == 2) native_qrtr_stats[0] = 3;
     unsigned at = 0;
     const unsigned cap = sizeof native_qrtr_text;
@@ -88,12 +109,21 @@ static void locator(void *context, QcomQrtr *q, uint32_t port, uint32_t node, ui
     const unsigned count = useAls ? (unsigned)(sizeof kDomainsAls / sizeof kDomainsAls[0])
                                   : (unsigned)(sizeof kDomains / sizeof kDomains[0]);
     const uint32_t n = qcom_servloc_answer(domains, count, data, length, answer, sizeof answer);
-    if (n && !qcom_qrtr_send_data(q, port, node, from, answer, n)) native_qrtr_stats[7]++;
+    if (n && !qcom_qrtr_send_data(q, port, node, from, answer, n)) {
+        native_qrtr_stats[7]++;
+        if (__atomic_add_fetch(&gServlocAns, 1u, __ATOMIC_RELEASE)==7u)
+            soc_sensor_boot[6]=(uint32_t)sheng_als_now_ms();
+    }
 }
 
 static void linkState(void *context, int up)
 {
     (void)context;
+    if (!up && gQrtr.service_hook) {
+        for (unsigned i=0;i<gQrtr.remote_count;i++)
+            gQrtr.service_hook(gQrtr.service_hook_context,&gQrtr,gQrtr.remote[i].service,
+                gQrtr.remote[i].instance,gQrtr.remote[i].node,gQrtr.remote[i].port,0);
+    }
     if (up) {
         native_qrtr_stats[10]++;
         /* a fresh link: forget the old one's hello and services, keep ours */
@@ -118,6 +148,8 @@ static void linkReceive(void *context, const uint8_t *data, uint32_t length)
 
 int sheng_qrtr_register_port(uint32_t service, uint32_t instance, uint32_t port, QcomQrtrReceive receive, void *context)
 {
+    if (!service && !instance && port==0x4001u)
+        return qcom_qrtr_add_client(&gQrtr,port,receive,context);
     return qcom_qrtr_add_service(&gQrtr, service, instance, port, receive, context);
 }
 
@@ -140,12 +172,32 @@ void sheng_qrtr_set_service_hook(QcomQrtrServiceEvent hook, void *context)
     qcom_qrtr_set_service_hook(&gQrtr, hook, context);
 }
 
+void sheng_qrtr_set_data_hook(QcomQrtrReceive hook, void *context)
+{
+    qcom_qrtr_set_data_hook(&gQrtr, hook, context);
+}
+
+uint32_t sheng_qrtr_servloc_answered(void)
+{
+    return __atomic_load_n(&gServlocAns, __ATOMIC_ACQUIRE);
+}
+
+QcomQrtr *sheng_qrtr_handle(void)
+{
+    return &gQrtr;
+}
+
 void sheng_qrtr_start(void)
 {
     static const ShengAdspClient client = {linkState, linkReceive};
+    __atomic_store_n(&gServlocAns, 0u, __ATOMIC_RELEASE);
     qcom_qrtr_init(&gQrtr, kLocalNode, send, NULL);
     qcom_qrtr_add_service(&gQrtr, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, kLocatorPort, locator, NULL);
     if (&sheng_als_attach) sheng_als_attach();
-    gChannel = sheng_adsp_channel("IPCRTR", 1024, 8, 0, &client, NULL);
+    if (&sheng_als_enabled && sheng_als_enabled()) {
+        if (&sheng_tftp_attach) sheng_tftp_attach();
+        if (&sheng_fastrpc_start) sheng_fastrpc_start();
+    }
+    gChannel = sheng_adsp_channel("IPCRTR", 1200, 8, 0, &client, NULL);
     native_qrtr_stats[0] = gChannel ? 1 : -1;
 }

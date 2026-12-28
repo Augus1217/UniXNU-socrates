@@ -22,7 +22,7 @@ Hardware observations below come from local development builds. The public sourc
 | Bluetooth | ✅ Tested | Bluetooth works on the development build. |
 | Audio and microphone | ✅ Tested | Speaker playback and microphone recording on E16G. |
 | Haptics | ✅ Tested | Home Screen long presses and Settings switches produced feedback on E16IA. |
-| Ambient light | 🧪 Pending | Hardware validation is pending. |
+| Ambient light | 🟡 Partial | Auto-brightness worked on device. E16IR restored manual control after toggling it. See [per-device inputs and UI integration](BUILDING.md#环境光和自动亮度). |
 | Cellular | 🟡 Partial | Dual-SIM 5G/4G registration, signal bars, and IPA v5.5 mobile data browsing work on the development build (E16NX–E16NY). SMS, IMS, and voice calls remain in development. |
 | Hardware video decode | 🚧 In development | The Socrates VPU firmware input has not been pinned. |
 

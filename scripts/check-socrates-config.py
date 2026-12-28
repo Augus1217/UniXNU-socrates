@@ -48,6 +48,11 @@ def check(work):
     require([arg for arg in args.split() if arg.startswith("usb=")] == ["usb=1"],
             "Socrates requires a single usb=1 boot argument")
     require((device / "package/QcomDwc3.cpp").is_file(), "Missing Socrates USB source")
+    require([arg for arg in args.split() if arg.startswith("als=")] == ["als=2"],
+            "Socrates brightness requires als=2")
+    require("0xd0000000:0x70000" in board["payload"]["adt"]["owned_memory_outside_reserved"]
+            and "0xd0070000ull" in (device / "package/GpuMemoryPool.cpp").read_text(),
+            "The ADT and GPU allocator must both reserve FastRPC DMA and heap")
     dtb = work / "hardware.dtb"
     subprocess.run(["dtc", "-I", "dts", "-O", "dtb", "-i", soc / "dts", "-o", dtb,
                     device / "dts/socrates.dts"], check=True)

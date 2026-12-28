@@ -15,6 +15,8 @@
 #include <kern/startup.h>
 #include "BootLatencyFiles.h"
 #include "BootTime.h"
+#include "brightness/Brightness.h"
+extern void soc_restore_dbv(unsigned);
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <mach/mach_time.h>
@@ -25,6 +27,7 @@ extern int vsnprintf(char *, size_t, const char *, va_list);
 #include <pexpert/pexpert.h>
 #include <kern/misc_protos.h>
 #include <IOKit/IOLib.h>
+#include "brightness/restore-im.h"
 
 // Board diagnostic formats use the collection's read-only constant segment.
 static const char boot_log_touch_cost_format[] __attribute__((section("__DATA_CONST,__const"))) = "[touch cost] irq armed=%u n=%u spurious=%u | wakes=%u peeks=%u stale=%u bad=%u reads=%u frames=%u | ms peek=%u read=%u process=%u";
@@ -835,6 +838,12 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   const int n = snprintf(head, sizeof head, "#slot %u t=%us tag=%s", slot, now, boot_log_tag);
   if (log_diag_on && n > 0 && (size_t)n < sizeof head) snprintf(head + n, sizeof head - (size_t)n, " diag=1 export-at=%us", log_diag_export_at);
   at = put(out, at, cap, head, sizeof head);
+  extern unsigned soc_user_dbv;
+  const unsigned pref=__atomic_load_n(&soc_user_dbv,__ATOMIC_ACQUIRE);
+  const unsigned chosen=pref&2047u, off=(pref&SocOff)!=0;
+  char chosen_row[64];
+  snprintf(chosen_row,sizeof chosen_row,"[brightness] user=%u/%u v=3 a=%u/%u",chosen,2047u-chosen,1u-off,off);
+  at=put(out,at,cap,chosen_row,sizeof chosen_row);
   {
     uint64_t frequency, virtual_counter, second = 0;
     __asm__ volatile("mrs %0,cntfrq_el0\n\tmrs %1,cntvct_el0" : "=r"(frequency), "=r"(virtual_counter));
@@ -2157,6 +2166,14 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
     snprintf(row, sizeof row, boot_log_dc_fmt_66,
              (int)d[0], d[1], d[18], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15], d[16], d[17]);
     at = put(out, at, cap, row, sizeof row);
+    extern volatile unsigned soc_m11_rate[16];
+    if (soc_m11_rate[0]) {
+      unsigned r[16];
+      for (unsigned i=0;i<16;i++) r[i]=__atomic_load_n(&soc_m11_rate[i],__ATOMIC_ACQUIRE);
+      snprintf(row, sizeof row, "[dpu m11] phase=%u before=%u after=%u now=%u line=%u/%u f=%u us=%u sync=%x/%x tx=%u rb=%u err=%d rc=%d boot=%u/%u",
+          r[0],r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8],r[9],r[10],r[11],(int)r[12],(int)r[13],r[14],r[15]);
+      at=put(out,at,cap,row,sizeof row);
+    }
     // The panel's frame period timed on interface 1's line counter, and the hsync control of interfaces 1 and 2.
     if (d[19] && &native_dpu_more) {
       snprintf(row, sizeof row, "[dpu frame] period=%uus hsync=%x/%x", d[19], native_dpu_more[37], native_dpu_more[38]);
@@ -2483,6 +2500,39 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
   }
   if (&native_als_stats && native_als_stats[0]) {
     char row[200];
+    extern volatile unsigned soc_touch_rails, soc_frpc_step, soc_tcs_diag[7];
+    extern volatile uint32_t native_touch_stage_done;
+    extern volatile int native_touch_error;
+    snprintf(row,sizeof row,"[sensors] gate=%u touch=%u/%u/%d bcm=%u ok=%u late=%u irq=%x st=%x en=%x done=%x",
+      soc_frpc_step,soc_touch_rails,native_touch_stage_done,native_touch_error,soc_tcs_diag[0],
+      soc_tcs_diag[1],soc_tcs_diag[2],soc_tcs_diag[3],soc_tcs_diag[4],soc_tcs_diag[5],soc_tcs_diag[6]);
+    at=put(out,at,cap,row,sizeof row);
+    extern volatile int32_t native_fastrpc_stats[16],native_tftp_stats[8],soc_sns_aux[5][6];
+    extern volatile uint32_t native_als_ev_stats[16];
+    extern char native_fastrpc_misses[192];
+    const volatile int32_t *fr=native_fastrpc_stats, *tf=native_tftp_stats;
+    const volatile uint32_t *ev=native_als_ev_stats;
+    extern volatile uint32_t soc_sensor_fs[16];
+    extern volatile uint32_t soc_sensor_boot[16];
+    const volatile uint32_t *sbp=soc_sensor_boot;
+    snprintf(row,sizeof row,"[sensors] ready=%u worker=%u loc7=%u start=%u rpc=%u bc=%u/%u svc400=%u/%u/%u cfg=%x",
+      sbp[7],sbp[5],sbp[6],sbp[8],sbp[9],sbp[0],sbp[1],sbp[2],sbp[3],sbp[4],sbp[10]);
+    at=put(out,at,cap,row,sizeof row);
+    const volatile uint32_t *fs=soc_sensor_fs;
+    snprintf(row,sizeof row,"[sensors] cache=%u dirs=%u/%u/%u ver=%u meta=%u json=%u reg=%u trunc=%u data=%u wf=%u oem_at=%u rpcerr=%u last=%x/%x/%x",
+      fs[0],fs[1],fs[2],fs[3],fs[4],fs[5],fs[6],fs[7],fs[8],fs[9],fs[10],fs[11],fs[12],fs[13],fs[14],fs[15]);
+    at=put(out,at,cap,row,sizeof row);
+    snprintf(row,sizeof row,"[sensors] frpc=%d rv=%x cb=%d up=%d rx=%d tx=%d calls=%d hits=%d misses=%d w=%d files=%d tftp=%d/%d/%d qmi=%u/%x err=%u",
+      fr[0],fr[1],fr[2],fr[10],fr[3],fr[12],fr[4],fr[5],fr[6],fr[7],fr[15],tf[0],tf[3],tf[4],ev[0],ev[1],ev[7]);
+    at=put(out,at,cap,row,sizeof row);
+    if (fr[6] && native_fastrpc_misses[0]) {
+      snprintf(row,sizeof row,"[sensors] missing=%.160s",native_fastrpc_misses);
+      at=put(out,at,cap,row,sizeof row);
+    }
+    snprintf(row,sizeof row,"[sensors] accel=%d/%d gyro=%d/%d mag=%d/%d prox=%d back=%d",
+      soc_sns_aux[0][0],soc_sns_aux[0][1],soc_sns_aux[1][0],soc_sns_aux[1][1],
+      soc_sns_aux[2][0],soc_sns_aux[2][1],soc_sns_aux[3][0],soc_sns_aux[4][0]);
+    at=put(out,at,cap,row,sizeof row);
     snprintf(row, sizeof row, "[als] m=%d st=%d n=%d:%d rx=%d err=%d smp=%d tx=%d mlux=%d sm=%d nits=%d upd=%d sup=%d man=%d on=%d txe=%d",
              native_als_stats[0], native_als_stats[1], native_als_stats[2], native_als_stats[3], native_als_stats[4], native_als_stats[5],
              native_als_stats[6], native_als_stats[7], native_als_stats[8], native_als_stats[9], native_als_stats[10], native_als_stats[11],
@@ -3214,7 +3264,9 @@ static size_t log_groups_filter(char *text, size_t length) {
     size_t end = in; while (end < length && text[end] != '\n') ++end;
     const size_t line = end - in + (end < length ? 1 : 0);
     if (text[in] == '[') {
-      keep = !strncmp(text + in, "[ipa", 4) || !strncmp(text + in, "[mpss", 5) || !strncmp(text + in, "[rmtfs]", 7) ||
+      keep = !strncmp(text + in, "[brightness]", 12) || !strncmp(text + in, "[sensors]", 9) ||
+             !strncmp(text + in, "[als]", 5) || !strncmp(text + in, "[qrtr]", 6) ||
+             !strncmp(text + in, "[ipa", 4) || !strncmp(text + in, "[mpss", 5) || !strncmp(text + in, "[rmtfs]", 7) ||
              !strncmp(text + in, "[haptics]", 9) || !strncmp(text + in, "[panic]", 7) ||
              (log_diag_on && !strncmp(text + in, "[diag]", 6)) ||
              (log_group_on >> log_tag_group(text + in + 1)) & 1;
@@ -3355,6 +3407,17 @@ static void writer(void *arg, wait_result_t result) {
     prev_first_lba = first;
     uint8_t *prev = prev_log_copy(first, blocks, prev_read, prev_alloc, prev_release, &prev_bytes);
     if (prev) {
+      const struct boot_log_header *last=(const struct boot_log_header *)(prev+PrevPrefix);
+      if(last->version==5 && !last->write_errors && last->slots_written) {
+        unsigned keep=last->slots_written < PrevSlots ? last->slots_written : PrevSlots;
+        if (keep>last->slot_count) keep=last->slot_count;
+        for (unsigned i=0;i<keep;i++) {
+          size_t offset=PrevPrefix+(LogSlotFirst+(keep-1-i)*LogSlotBlocks)*LogBlock;
+          if(offset+LogSlotBlocks*LogBlock>prev_bytes) break;
+          unsigned value=soc_persisted((const char*)prev+offset,LogSlotBlocks*LogBlock,last->slots_written-1-i);
+          if(value) {soc_restore_dbv(value); break;}
+        }
+      }
       boot_log_prev_bytes = prev_bytes;
       __atomic_store_n(&boot_log_prev, prev, __ATOMIC_RELEASE);
       IOLog("boot log: the previous run's log is kept for kern.unixnu_prev_log (%u bytes)\n", prev_bytes);

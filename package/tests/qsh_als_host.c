@@ -300,6 +300,9 @@ static void test_lifecycle(void)
     const QshSuid als = {0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL};
     uint8_t pb[160];
 
+    /* Front ALS plus accel, gyro, mag, proximity and rear ALS. */
+    const unsigned lookups = 6u;
+
     /* als=0: completely inert */
     gBootAls = 0u; gTxCount = 0; gBlUpdates = 0;
     qcom_qrtr_init(&gQrtr, 1u, mock_qrtr_send, NULL);
@@ -314,10 +317,10 @@ static void test_lifecycle(void)
     sheng_als_attach();
     CHECK(sheng_als_enabled());
     feed_ctrl(QCOM_QRTR_NEW_SERVER, QSH_SNS_CLIENT_SVC_ID, 1u, 5u, 0x10u);
-    CHECK(gTxCount == 1u && decode_last_tx_msgid() == QSH_MSGID_SUID_REQ);
+    CHECK(gTxCount == lookups && decode_last_tx_msgid() == QSH_MSGID_SUID_REQ);
     size_t n = build_suid_event_pb(pb, sizeof pb, "ambient_light", als);
     feed_ind_pb(5u, 0x10u, pb, n);
-    CHECK(gTxCount == 2u && decode_last_tx_msgid() == QSH_MSGID_STD_ON_CHANGE_CFG);
+    CHECK(gTxCount == lookups + 1u && decode_last_tx_msgid() == QSH_MSGID_STD_ON_CHANGE_CFG);
     n = build_als_event_pb(pb, sizeof pb, als, f32_bits(150.0f), 1);
     feed_ind_pb(5u, 0x10u, pb, n);
     CHECK(native_als_stats[6] == 1 && native_als_stats[8] == 150000 && native_als_stats[10] == 140);
@@ -338,11 +341,11 @@ static void test_lifecycle(void)
     sheng_als_notify_display(0);
     n = build_als_event_pb(pb, sizeof pb, als, f32_bits(10.0f), 1);
     feed_ind_pb(5u, 0x10u, pb, n);
-    CHECK(gTxCount == 2u && native_als_stats[12] == 1 && gBlUpdates == 1u);
+    CHECK(gTxCount == lookups + 1u && native_als_stats[12] == 1 && gBlUpdates == 1u);
 
     /* Duplicate NEW_SERVER for the same node:port must not restart the stream */
     feed_ctrl(QCOM_QRTR_NEW_SERVER, QSH_SNS_CLIENT_SVC_ID, 1u, 5u, 0x10u);
-    CHECK(gTxCount == 2u && native_als_stats[1] == 6);
+    CHECK(gTxCount == lookups + 1u && native_als_stats[1] == 6);
 
     /* NaN sample increments parse errors; display-on resumes updates immediately */
     sheng_als_notify_display(1);
@@ -363,10 +366,10 @@ static void test_lifecycle(void)
     sheng_als_attach();
     sheng_als_notify_display(0);
     feed_ctrl(QCOM_QRTR_NEW_SERVER, QSH_SNS_CLIENT_SVC_ID, 1u, 5u, 0x10u);
-    CHECK(gTxCount == 1u && decode_last_tx_msgid() == QSH_MSGID_SUID_REQ);
+    CHECK(gTxCount == lookups && decode_last_tx_msgid() == QSH_MSGID_SUID_REQ);
     n = build_suid_event_pb(pb, sizeof pb, "ambient_light", als);
     feed_ind_pb(5u, 0x10u, pb, n);
-    CHECK(gTxCount == 2u && decode_last_tx_msgid() == QSH_MSGID_STD_ON_CHANGE_CFG && native_als_stats[1] == 5);
+    CHECK(gTxCount == lookups + 1u && decode_last_tx_msgid() == QSH_MSGID_STD_ON_CHANGE_CFG && native_als_stats[1] == 5);
     const int32_t sup_before = native_als_stats[12];
     n = build_als_event_pb(pb, sizeof pb, als, f32_bits(150.0f), 1);
     feed_ind_pb(5u, 0x10u, pb, n);

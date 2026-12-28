@@ -128,10 +128,20 @@ result = "固定基线上的六个补丁文件与日常版驱动源码一致。�
 
 [[area]]
 id = "display"
-status = "planned"
+status = "implemented"
 components = ["GopFramebuffer"]
 paths = [
   "package/M11Panel.h",
+  "package/M11Refresh.h",
+  "package/brightness/Driver.inc",
+  "package/ShengFastRpc.cpp",
+  "package/ShengAls.c",
+  "package/ShengTftp.c",
+  "scripts/extract-sensors.py",
+  "development/brightness/build.sh",
+  "development/socrates-ui/Settings.inc",
+  "development/socrates-ui/Slider.inc",
+  "patches/xnu-12377/socrates-brightness-ready.patch",
   "package/AppleARMBacklight.cpp",
   "package/DisplayGate.h",
   "patches/xnu-12377/socrates-backlight-overlay-mount.patch",
@@ -139,13 +149,13 @@ paths = [
   "development/socrates-ui/SocratesUI.m",
   "development/socrates-ui/README.md",
 ]
-inputs = ["Redmi K60 Pro（socrates）M11 OLED 背光、灵动岛/状态栏布局与 16 KiB 显示配置。"]
-configuration = ["backlight=1，vsync=120，M11Panel DBV 下限 8，kMinNits=1/kMidNits=2，CoreBrightness 息屏防置零补丁与 /private/var/ngpu/light 双目录挂载；SocratesUI.dylib 灵动岛整体上移 -8.83 pt、状态栏 18 pt 边距钳制及键盘听写通知风暴节流修复。"]
-procedure = ["按仓库 README 整理板级输入，合入 M11 OLED 背光、亮屏恢复补丁及 SocratesUI 布局/键盘防风暴适配源码。"]
-findings = ["工作区 16 KiB 实机已验证 M11 OLED 背光调节、低亮度下限（DBV 8）、息屏亮屏后持续可调、120Hz 刷新、灵动岛单层遮盖挖孔、状态栏左右对齐及键盘输入流畅修复；本仓库尚未执行完整重建。环境光挂起。"]
-completion = ["从本仓库干净构建并复测亮度控制与息屏唤醒。"]
-limits = ["本仓库整理后尚未重新构建或实测。"]
-next_action = ["从本仓库干净构建并复测亮度控制与息屏唤醒。"]
+inputs = ["socrates M11 OLED，OS3.0.304.0.WMKCNXM 传感器配置与本机 persist 校准。"]
+configuration = ["backlight=1，als=2，log=1，vsync=120。手动调节 DBV 40 至 2047。保留灵动岛上移 8.83 pt、状态栏边距 18 pt 和键盘通知节流。"]
+procedure = ["按 BUILDING.md 采集并验证传感器缓存，构建两个界面库，接入附加包与内核。"]
+findings = ["工作区实机已验证 M11 OLED 背光、120 Hz、灵动岛位置和键盘输入。环境光可驱动调光，E16IR 切换自动亮度后可以手动调节。"]
+completion = ["主机检查亮度映射、自动调光、滑块回跳及息屏恢复。"]
+limits = ["仓库整合版尚未完整构建或刷机。冷启动首次打开应用瞬间变亮的问题尚未确认解决。"]
+next_action = ["从本仓库干净构建并复测开关、滑块、满亮度重启与应用首次启动。"]
 
 [[area.evidence]]
 kind = "source"

@@ -14,6 +14,8 @@
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <pexpert/pexpert.h>
+#include "AppsSmmuLock.h"
+extern "C" { volatile unsigned soc_touch_rails; }
 extern "C" {
 #include "GeniSpi.h"
 #include "GoodixBoard.h"
@@ -239,16 +241,21 @@ void publishContacts(const struct goodix_frame &fr) {
     if (void (*sink)(void *) = __atomic_load_n(&gTouchSink, __ATOMIC_ACQUIRE)) sink(gTouchSinkContext);
 }
 
-void powerTouchRails() {
+bool powerTouchRails() {
     // socrates live.dtb: vdd-supply = ldob12 (1.8 V, RPMh VRM 0x40a00), avdd-supply = ldob14 (3.2 V, RPMh VRM 0x41700).
     // apps_rsc drv@2 at 0x17a20000, tcs-offset 0xd00; use active TCS 2 (WiFi uses 0, ADSP uses 1).
     Region rsc = {};
-    if (!mapRegion(0x17a20000ULL, 0x10000, rsc)) return;
+    if (!mapRegion(0x17a20000ULL, 0x10000, rsc)) return false;
+    soc_touch_rails=1;
+    // Keep the TCS2 program, trigger and finish together. Release before GPIO reset.
+    AppsSmmuLock owner;
+    if (!owner.ready() || !sm8550_apps_smmu_lock) return false;
+    soc_touch_rails=2;
     volatile uint32_t *r = reinterpret_cast<volatile uint32_t *>(rsc.va);
     const QcomRscLayout layout = qcom_rsc_layout(r[0]);
     const unsigned tcs = 2;
     constexpr uint32_t kTcsOff = 0xd00;
-    r[kTcsOff / 4] = 7u;
+    r[kTcsOff / 4] = r[kTcsOff / 4] | 7u;
     __asm__ volatile("dsb sy" ::: "memory");
     auto send = [&](uint32_t address, uint32_t value) {
         QcomRpmhWrite writes[16];
@@ -268,6 +275,8 @@ void powerTouchRails() {
         IOSleep(10);
     }
     IOSleep(10);
+    soc_touch_rails=3;
+    return true;
 }
 
 void pulseReset(Session &s) {
@@ -345,7 +354,7 @@ bool enableEngine(Session &s) {
     wr32(s.tlmmSpi.va, 3 * TB_GPIO_STRIDE, cfgPu);
     wr32(s.tlmmIrq.va, 0, 3u | (3u << 6));     // func 0, pull-up, 8 mA, input
     for (unsigned i = 0; i < 4; ++i) s.vals[9 + i] = rd32(s.tlmmSpi.va, i * TB_GPIO_STRIDE);
-    powerTouchRails();
+    if (!powerTouchRails()) { fail(2,-16); return false; }
     mark(s, 3);
     if (!mapRegion(TB_QUP_WRAPPER_BASE, 0x2000, s.wrapper) || !mapRegion(TB_SE_BASE, TB_SE_SIZE, s.se)) {
         fail(3, -12); return false;
@@ -375,6 +384,8 @@ bool prepareDma(Session &s) {
     memset(virt, 0, 2 * kDmaBytes);
     cacheRange(virt, 2 * kDmaBytes, 1);
     if (!mapRegion(TB_APPS_SMMU_BASE, TB_APPS_SMMU_SIZE, s.smmu)) { fail(43, -12); return false; }
+    AppsSmmuLock tables;
+    if (!tables.ready() || !sm8550_apps_smmu_lock) { fail(43,-16); return false; }
     struct smmu_io io = { reinterpret_cast<void *>(s.smmu.va), smmuRd, smmuWr };
     struct smmu_plan plan = smmu_plan_bypass(&io, TB_QUP_SMMU_SID, s.dmaPhys, 2 * kDmaBytes);
     s.smmuSlot = static_cast<int>(plan.slot);

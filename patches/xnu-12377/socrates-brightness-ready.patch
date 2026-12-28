@@ -1,0 +1,38 @@
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -3650,4 +3650,21 @@
+ 
++// Socrates. The first SpringBoard haptics query marks desktop startup.
++// No property value is changed or recorded.
++extern "C" {
++volatile unsigned socrates_springboard_ready;
++void proc_selfname(char *, int);
++}
++static void
++socrates_note_desktop(const char *name)
++{
++    if (!name || strcmp(name, "closed-loop") ||
++        __atomic_load_n(&socrates_springboard_ready, __ATOMIC_RELAXED)) return;
++    char process[24] = {};
++    proc_selfname(process, sizeof(process));
++    if (!strcmp(process, "SpringBoard"))
++        __atomic_store_n(&socrates_springboard_ready, 1u, __ATOMIC_RELEASE);
++}
++
+ static OSObject *
+ IOCopyPropertyCompatible(IORegistryEntry * regEntry, const char * name)
+ {
+@@ -3655,4 +3672,5 @@
+ 	OSObject     * compatProperties;
+ 	OSDictionary * props;
+ 
++	socrates_note_desktop(name);
+ 	obj = regEntry->copyProperty(name);
+@@ -3820,6 +3838,7 @@
+ 	}
+ #endif
+ 
++	socrates_note_desktop(property_name);
+ 	obj = entry->copyProperty( property_name,
+ 	    IORegistryEntry::getPlane( plane ), options );
+ 	if (!obj) {

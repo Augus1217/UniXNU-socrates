@@ -14,22 +14,18 @@
 3. **键盘听写通知风暴修复（解决键盘打字延迟与动画卡顿）**
    - `assistantd` / `localspeechrecognition` 在后台反复超时重启会高频触发 `UIDictationConnection dictationConnnectionDidChangeAvailability:`，驱动 `UISystemKeyboardDockController updateDockItemsVisibility` 在前台 App 主线程疯狂扫盘加载图标并请求 `kbd`，导致前台 App 主线程长期跑满 96%~98% CPU。
    - 对 `dictationConnnectionDidChangeAvailability:` 做 2 秒节流，并对 `updateDockItemsVisibility` 做 250 ms 防抖与防重入保护，实机验证英文/拼音键盘均恢复流畅。
-4. **仅链接 `Foundation` 与 `CoreGraphics`**
-   - 不链接 `UIKit`，并在构造函数里检查 `objc_getClass("UIWindow")`，非 UIKit 守护进程直接跳过。
+4. **同步亮度和自动调节开关**
+   - `Slider.inc` 同步控制中心与设置滑块，`Settings.inc` 处理「显示与文字大小」中自动亮度开关的加载和页面重建。亮度通信需要 IOKit。非 UIKit 进程跳过界面适配。
 
 ## 编译与打包说明
 
-1. 编译与 16K 页对齐签名：
-   ```bash
-   SDK=$(xcrun --sdk iphoneos --show-sdk-path)
-   xcrun clang -target arm64e-apple-ios27.0 -isysroot "$SDK" -fobjc-arc -O2 \
-     -Wall -Wextra -Werror -framework Foundation -framework CoreGraphics \
-     -dynamiclib SocratesUI.m \
-     -install_name "/usr/lib/SocratesUI.dylib" \
-     -o SocratesUI.dylib
-   xcrun codesign --force --sign - --pagesize 16384 \
-     --identifier org.unixnu.socrates.ui SocratesUI.dylib
+1. 在设备仓库根目录运行以下命令，使用 Xcode 的 iPhoneOS SDK 构建两份 16 KiB 签名的动态库。
+
+   ```sh
+   UNIXNU_ROOT=/path/to/UniXNU bash development/brightness/build.sh
    ```
+
+   输出位于 `.cache/brightness/`。脚本对主仓库 HEAD 的 `BacklightMode.m` 临时应用亮度补丁并引入 `Bridge.inc`，不修改主仓库。此步骤只构建库。打包时同时更新附加包里的 `light/lib/UniXNUBacklight.dylib` 和 `light/lib/SocratesUI.dylib`，按原流程更新两者的签名记录。
 2. 注入与信任缓存：
    - 将 `SocratesUI.dylib` 放入 `kernel.macho.gpuaddon` 的 `light/lib/SocratesUI.dylib`（挂载到 `/usr/lib/SocratesUI.dylib`）。
    - 在 NativeAdrenoMetal 的最终链接命令中加入 `-Wl,-needed_library,"$PWD/SocratesUI.dylib"`（按实际路径调整），再完成原有构建检查和签名。检查成品的 `LC_LOAD_DYLIB` 是否包含 `/usr/lib/SocratesUI.dylib`，仅将库放入镜像不会自动加载。

@@ -8,6 +8,12 @@ struct M11Panel {
     }
     template<class IO> int send(IO &io, unsigned level) {
         if (failed) return -9;
+        const unsigned v=dbv(level);
+        const unsigned words[]={0xc0390003,0xff000051u | (v&0xff00) | ((v&255)<<16)};
+        return batch(io,words);
+    }
+    template<class IO,unsigned N> static int batch(IO &io,const unsigned (&words)[N]) {
+        static_assert(N && N<=16 && !(N&1),"DSI0 TPG FIFO size and pair alignment");
         if (!io.ready()) return 1;
         unsigned ctrl=io.read(4);
         if ((ctrl&0x1f7)!=0x1f5 || (io.read(0x84)&0x1000f)!=4 ||
@@ -18,13 +24,11 @@ struct M11Panel {
         const unsigned enables=io.read(0x110)&0xaaaaaaaau;
         io.write(0x110,enables|1);
         if ((io.read(0x110)&1) || (io.read(8)&31)) return 1;
-        const unsigned v=dbv(level);
         io.write(0x15c,0x30006);
-        io.write(0x17c,0xc0390003);
-        io.write(0x17c,0xff000051u | (v&0xff00) | ((v&255)<<16));
+        for (unsigned word : words) io.write(0x17c,word);
         io.write(0x3c,(dma&~(1u<<26)) | (1u<<28));
-        io.write(0x4c,8);
-        bool idle=!(io.read(8)&31);
+        io.write(0x4c,N*4);
+        bool idle=io.ready() && !(io.read(8)&31);
         bool done=false;
         if (idle) {
             io.write(0x90,1);

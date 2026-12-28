@@ -1,9 +1,11 @@
-diff --git a/scripts/appsync/BacklightMode.m b/scripts/appsync/BacklightMode.m
-index fd6a80e..9a8afd9 100644
 --- a/scripts/appsync/BacklightMode.m
 +++ b/scripts/appsync/BacklightMode.m
-@@ -9,16 +9,47 @@
+@@ -7,25 +7,72 @@
+ #import <dlfcn.h>
+ #import <stdlib.h>
  #import <string.h>
++#import <time.h>
++#include "Bridge.inc"
  
  static BOOL (*originalInit)(id, SEL, long long);
 +static BOOL (*originalSetPropClient)(id, SEL, id, NSString *, id);
@@ -29,18 +31,22 @@ index fd6a80e..9a8afd9 100644
  
  static BOOL initBLControl(id self, SEL command, long long mode) {
      return originalInit(self, command, mode == 3 ? 1 : mode);
- }
- 
++}
++
 +static BOOL hookedSetPropClient(id self, SEL command, id prop, NSString *key, id client) {
 +    if (isZeroBlankRequest(prop, key)) return YES;
-+    return originalSetPropClient(self, command, prop, key, client);
++    BOOL ok=originalSetPropClient(self, command, prop, key, client);
++    if(ok) socForward(prop,key);
++    return ok;
 +}
 +
 +static BOOL hookedSetProp(id self, SEL command, id prop, NSString *key) {
 +    if (isZeroBlankRequest(prop, key)) return YES;
-+    return originalSetProp(self, command, prop, key);
-+}
-+
++    BOOL ok=originalSetProp(self, command, prop, key);
++    if(ok) socForward(prop,key);
++    return ok;
+ }
+ 
  __attribute__((constructor)) static void start(void) {
      if (strcmp(getprogname(), "backboardd")) return;
      @autoreleasepool {
@@ -51,9 +57,11 @@ index fd6a80e..9a8afd9 100644
          char type[16] = "";
          if (method) method_getArgumentType(method, 2, type, sizeof(type));
          if (!method || method_getNumberOfArguments(method) != 3 || !strchr("qQlL", type[0]) || !type[0]) {
-@@ -26,6 +57,14 @@ static BOOL initBLControl(id self, SEL command, long long mode) {
+             NSLog(@"[UniXNU backlight] initBLControl: ABI mismatch; inactive");
              return;
          }
++        socLightQueue=dispatch_queue_create("org.unixnu.socrates.brightness",DISPATCH_QUEUE_SERIAL);
++        socCheckLight();
          originalInit = (void *)method_setImplementation(method, (IMP)initBLControl);
 -        NSLog(@"[UniXNU backlight] physical brightness control selected");
 +        Method mClient = class_getInstanceMethod(cls, sel_registerName("setProperty:forKey:client:"));
@@ -64,6 +72,6 @@ index fd6a80e..9a8afd9 100644
 +        if (mPlain && method_getNumberOfArguments(mPlain) == 4) {
 +            originalSetProp = (void *)method_setImplementation(mPlain, (IMP)hookedSetProp);
 +        }
-+        NSLog(@"[UniXNU backlight] physical brightness control selected (no-zero-blank)");
++        NSLog(@"[UniXNU backlight] [SocratesLight] physical brightness control selected (no-zero-blank)");
      }
  }

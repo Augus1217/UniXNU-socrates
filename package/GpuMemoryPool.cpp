@@ -22,7 +22,7 @@ extern "C" {volatile uint32_t native_gpu_pool_board[4];}
 static const struct {uint64_t base, end;} kStockReserved[] = {
     {0x8a800000ull, 0x9b000000ull},   // mpss
     {0x9b000000ull, 0x9b09a000ull},   // modem DTB, IPA firmware and IPA GSI
-    {0xd0000000ull, 0xd0014000ull},   // audio and display, rounded to 16 KiB
+    {0xd0000000ull, 0xd0070000ull},   // audio, display and FastRPC, matching ADT
     {SOCRATES_RMTFS_BASE, SOCRATES_RMTFS_BASE + SocratesMpssRmtfsBytes},
     {SOCRATES_MPSS_META_BASE, SOCRATES_MPSS_META_BASE + SocratesMpssMetaBytes},
     {SOCRATES_IPA_LOW_BASE, SOCRATES_IPA_LOW_BASE + SocratesIpaLowBytes},

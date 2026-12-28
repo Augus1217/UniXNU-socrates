@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // Socrates M11 OLED. Reuse CoreBrightness properties, replace both tablet I2C engines.
+#include "brightness/Brightness.h"
 #include "M11Panel.h"
+#include "M11Refresh.h"
+#include <mach/mach_time.h>
 #include "DisplayGate.h"
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -12,6 +15,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSCollectionIterator.h>
 #include <libkern/c++/OSData.h>
 #include <libkern/c++/OSSymbol.h>
 #include <pexpert/pexpert.h>
@@ -31,12 +35,29 @@ extern "C" int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint3
 // The frames the display shows (GopFramebuffer NativeLegacyDisplay.cpp): [7] copies, [9] flips, [10] latches.
 extern "C" volatile uint32_t native_legacy_swapstat[16] __attribute__((weak_import));
 
+extern "C" {
+extern volatile unsigned native_legacy_panel_off;
+extern volatile unsigned native_dpu_pipes[54];
+extern volatile unsigned native_dpu_more[40];
+volatile unsigned soc_m11_rate[16];
+}
 namespace {
-constexpr uint32_t kMinNits = 1, kMidNits = 2, kMaxNits = 500;
+constexpr uint32_t kMinNits = 2, kMidNits = 132, kMaxNits = 500;
 constexpr uint32_t kMaxLevel=2047;
 struct Window {IOMemoryMap *map; volatile uint32_t *va;};
 Window gDsi, gDisp;
+extern "C" {
+extern volatile int32_t native_als_stats[16],native_qrtr_stats[16],native_fastrpc_stats[16],native_tftp_stats[8];
+extern volatile int32_t soc_sns_aux[5][6];
+extern volatile uint32_t native_als_ev_stats[16],soc_sensor_fs[16],soc_sensor_boot[16];
+extern volatile unsigned socrates_springboard_ready;
+uint64_t sheng_als_now_ms(void);
+void sheng_als_notify_display(int);
+void sheng_als_notify_manual(int32_t);
+}
 volatile uint64_t gRequest;
+volatile uint64_t gLuxPending;
+volatile unsigned gUiEpoch;
 volatile uint32_t gDisplayBlanked;
 bool mapWindow(Window &w, uint64_t base, uint64_t size) {
     const uint64_t pageMask = uint64_t(PAGE_SIZE) - 1u;
@@ -67,8 +88,54 @@ struct DsiWriter {
     void write(unsigned off,unsigned v) {wr(gDsi.va,off,v);}
     void delay(unsigned us) {IODelay(us);}
 };
+struct M11IO : DsiWriter {
+    Window intf{};
+    bool awake() {
+        return !__atomic_load_n(&gDisplayBlanked,__ATOMIC_ACQUIRE) &&
+               !__atomic_load_n(&native_legacy_panel_off,__ATOMIC_ACQUIRE);
+    }
+    bool ready() {return awake() && DsiWriter::ready();}
+    bool live() {
+        // Early DPU snapshot must be the known socrates split 720+720 by 3200
+        // boot pipe, with only INTF1 active and external tear check enabled.
+        if (!displayLive() || native_dpu_stats[0]!=3 || native_dpu_stats[1]!=0x90000000 ||
+            native_dpu_pipes[0]!=0x0c8002d0 || native_dpu_pipes[4]!=0x0c8002d0 ||
+            native_dpu_pipes[44]!=2 || native_dpu_more[27]!=1 ||
+            native_dpu_more[28]!=0x80000001u || native_dpu_more[29] || !ready()) return false;
+        return rd(intf.va,0x284)==1 && rd(intf.va,0x2b4)==0x80000001u;
+    }
+    unsigned frame() {return rd(intf.va,0xac);}
+    unsigned line() {return rd(intf.va,0xb0)&0xffffu;}
+    unsigned sync() {return rd(intf.va,0x288);}
+    void setSync(unsigned cfg) {if (awake()) wr(intf.va,0x288,cfg);}
+    uint64_t usec() {
+        uint64_t ns=0;
+        absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+        return ns/1000;
+    }
+};
 }  // namespace
 
+extern "C" {
+unsigned soc_saved_dbv, soc_user_dbv, soc_saved_off;
+void proc_selfname(char *,int);
+struct proc *current_proc(void);
+struct vnode *proc_getexecutablevnode_noblock(struct proc *);
+int vn_getpath(struct vnode *,char *,int *);
+int vnode_put(struct vnode *);
+}
+static bool socBrightnessClient(bool prefs) {
+    struct vnode *vp=proc_getexecutablevnode_noblock(current_proc());
+    if(!vp) return false;
+    char path[256]={};
+    int n=sizeof path;
+    const int rc=vn_getpath(vp,path,&n);
+    vnode_put(vp);
+    if(rc) return false;
+    if(prefs) return !strcmp(path,"/Applications/Preferences.app/Preferences");
+    return !strcmp(path,"/usr/libexec/backboardd") ||
+           !strcmp(path,"/private/var/ngpu/light/libexec/backboardd");
+}
 class ShengBacklight;
 static ShengBacklight * volatile gBacklightInstance;
 class ShengBacklight : public IOService {
@@ -76,36 +143,85 @@ class ShengBacklight : public IOService {
     IOWorkLoop *loop = nullptr;
     IOTimerEventSource *request = nullptr;
     M11Panel panel;
-    unsigned level = kMaxLevel/2, target = 0, retries = 0;
-    static void requestFired(OSObject *owner, IOTimerEventSource *timer) {
+    // This timer runs on the M11 work loop, not in the ADSP receive thread.
+    // Only the regular request timer is allowed to program DSI.
+    IOTimerEventSource *sensorTimer=nullptr;
+    unsigned sensorLast[128]={};
+    static void sensorFired(OSObject *owner,IOTimerEventSource *timer) {
         auto *self=static_cast<ShengBacklight *>(owner);
-        uint64_t msg=__atomic_exchange_n(&gRequest,0ull,__ATOMIC_ACQUIRE);
-        if (msg>>63) {
-            self->target=M11Panel::dbv((unsigned)(msg>>16)&0xffffu);
-            self->retries=0;
+        const bool off=__atomic_load_n(&gDisplayBlanked,__ATOMIC_ACQUIRE);
+        const uint64_t now=sheng_als_now_ms();
+        if (!self->target || off || self->epoch!=__atomic_load_n(&gUiEpoch,__ATOMIC_ACQUIRE))
+            self->service(now);
+        if(now-self->lastDiag<480 && !off) {timer->setTimeoutMS(100);return;}
+        self->lastDiag=now;
+        if(!off) self->refreshAlsService();
+        if (!off) {
+            unsigned record[128]={};
+            for(unsigned i=0;i<16;i++) {
+                record[112+i]=__atomic_load_n(&soc_sensor_boot[i],__ATOMIC_RELAXED);
+                record[96+i]=__atomic_load_n(&soc_sensor_fs[i],__ATOMIC_RELAXED);
+                record[i]=unsigned(__atomic_load_n(&native_als_stats[i],__ATOMIC_RELAXED));
+                record[16+i]=unsigned(__atomic_load_n(&native_fastrpc_stats[i],__ATOMIC_RELAXED));
+                record[32+i]=unsigned(__atomic_load_n(&native_qrtr_stats[i],__ATOMIC_RELAXED));
+            }
+            for(unsigned i=0;i<5;i++)
+                for(unsigned j=0;j<6;j++)
+                    record[48+6*i+j]=unsigned(__atomic_load_n(&soc_sns_aux[i][j],__ATOMIC_RELAXED));
+            record[78]=self->level;
+            record[79]=self->appliedAls;
+            for(unsigned i=0;i<8;i++) {
+                record[80+i]=unsigned(__atomic_load_n(&native_als_ev_stats[i],__ATOMIC_RELAXED));
+                record[88+i]=unsigned(__atomic_load_n(&native_tftp_stats[i],__ATOMIC_RELAXED));
+            }
+            if (memcmp(record,self->sensorLast,sizeof(record)) &&
+                self->setProperty("SocratesSensors",record,sizeof(record)))
+                memcpy(self->sensorLast,record,sizeof record);
         }
-        if (!self->target || self->panel.failed) return;
-        // Skip DSI writes while display is blanked or not yet presenting; wake will re-trigger.
-        if (__atomic_load_n(&gDisplayBlanked, __ATOMIC_ACQUIRE) || !displayLive()) {
-            timer->setTimeoutMS(100);
-            return;
-        }
-        DsiWriter io;
-        int rc=self->panel.send(io,self->target);
-        native_backlight_stats[9]=rc;
-        if ((rc==1 || rc==-3) && self->retries++<180) {timer->setTimeoutMS(17);return;}
-        if (!rc) {
-            self->level=self->target;
-            native_backlight_stats[2]=self->level;
-            bump(15);
-        } else bump(5);
-        self->target=0;
+        timer->setTimeoutMS(off ? 500 : 100);
     }
+    void startSensorTimer() {
+        unsigned mode=0;
+        if (!PE_parse_boot_argn("als",&mode,sizeof mode) || !mode || mode>2) return;
+        sensorTimer=IOTimerEventSource::timerEventSource(this,&ShengBacklight::sensorFired);
+        if (sensorTimer && !loop->addEventSource(sensorTimer)) sensorTimer->setTimeoutMS(500);
+    }
+    M11Refresh rate;
+    M11IO rateIO;
+    IOTimerEventSource *rateTimer=nullptr;
+    void publishRate() {
+        unsigned values[]={unsigned(rate.phase),rate.before,rate.after,rate.current,
+            rate.beforeLine,rate.afterLine,rate.frames,rate.elapsed,rate.sync0,rate.sync1,
+            rate.writes,rate.rollbacks,unsigned(rate.error),unsigned(rate.rc),rate.first,rate.firstLine};
+        static_assert(sizeof(values)==sizeof(soc_m11_rate),"telemetry layout");
+        for (unsigned i=0;i<16;i++) __atomic_store_n(&soc_m11_rate[i],values[i],__ATOMIC_RELEASE);
+        setProperty("M11Refresh",values,sizeof(values));
+    }
+    static void rateFired(OSObject *owner,IOTimerEventSource *timer) {
+        auto *self=static_cast<ShengBacklight *>(owner);
+        const auto old=self->rate.phase;
+        unsigned ms=self->rate.tick(self->rateIO);
+        if (old!=self->rate.phase || ms>=1000 || !ms) self->publishRate();
+        if (ms) timer->setTimeoutMS(ms);
+    }
+    void startRate() {
+        unsigned hz=0,dpu=0;
+        if (!PE_parse_boot_argn("vsync",&hz,sizeof hz) || hz!=120 ||
+            !PE_parse_boot_argn("dpu",&dpu,sizeof dpu) || dpu!=4) return;
+        rateTimer=IOTimerEventSource::timerEventSource(this,&ShengBacklight::rateFired);
+        if (!rateTimer || loop->addEventSource(rateTimer) ||
+            !mapWindow(rateIO.intf,0xae01000ull+0x35000,0x1000)) {
+            rate.fail(-21);
+        }
+        publishRate();
+        if (!rate.disabled) rateTimer->setTimeoutMS(500);
+    }
+    #include "brightness/Driver.inc"
     void publish(uint32_t value) {
         OSDictionary *brightness = OSDictionary::withCapacity(3), *milliNits = OSDictionary::withCapacity(3), *parameters = OSDictionary::withCapacity(2);
         OSNumber *min = OSNumber::withNumber(0ULL, 32), *max = OSNumber::withNumber(kMaxLevel, 32), *current = OSNumber::withNumber(value, 32);
         OSNumber *minMilli = OSNumber::withNumber(kMinNits * 1000ULL, 32), *maxMilli = OSNumber::withNumber(kMaxNits * 1000ULL, 32);
-        OSNumber *currentMilli = OSNumber::withNumber((uint64_t)value * kMaxNits * 1000 / kMaxLevel, 32);
+        OSNumber *currentMilli = OSNumber::withNumber(value<=8 ? 2000ull : (uint64_t)value * kMaxNits * 1000 / kMaxLevel, 32);
         if (brightness && milliNits && parameters && min && max && current && minMilli && maxMilli && currentMilli) {
             brightness->setObject("min", min); brightness->setObject("max", max); brightness->setObject("value", current);
             milliNits->setObject("min", minMilli); milliNits->setObject("max", maxMilli); milliNits->setObject("value", currentMilli);
@@ -122,13 +238,14 @@ class ShengBacklight : public IOService {
     // product luminances from their own properties, not from the calibration dictionary: at zero the table rescales to infinity and every
     // slider position means the maximum.
     void publishCalibration() {
-        const int32_t table[] = {(int32_t)(kMinNits << 16), (int32_t)(kMidNits << 16), (int32_t)(kMaxNits << 16)};
+        int32_t table[9];
+        for(unsigned i=0;i<9;i++) table[i]=int32_t(socNits[i]<<16);
         if (OSData *marketing = OSData::withBytes(table, sizeof table)) {
             setProperty("backlight-marketing-table", marketing);
             marketing->release();
         }
         // LmaxProduct is read as 4 bytes of 16.16. LmidProduct and LminProduct take a number as it is; as data they would be read as a float.
-        if (OSData *value = OSData::withBytes(&table[2], sizeof table[2])) {
+        if (OSData *value = OSData::withBytes(&table[8], sizeof table[8])) {
             setProperty("LmaxProduct", value);
             value->release();
         }
@@ -182,6 +299,7 @@ class ShengBacklight : public IOService {
         *reinterpret_cast<uintptr_t **>(this) = copy;
         return true;
     }
+    #include "brightness/AlsService.inc"
     void publishFirst() {
         // CoreBrightness finds the backlight by backlight-control = true and takes it for the built-in display's only when
         // IOObjectConformsTo(service, "AppleARMBacklight") holds (CBDisplayContaineriOS findBacklight). Only for the built-in display
@@ -195,7 +313,7 @@ class ShengBacklight : public IOService {
         // on macOS WindowServer/corebrightnessd drive AppleARMBacklight instead of backboardd. The grant
         // (patches/xnu/zzwb-native-sandbox-grant-set-properties.patch) lets these processes set its properties, which setProperties checks itself.
         if (control == 1 && impersonate()) {
-            setProperty("NativeSandboxGrantProcess", "backboardd,WindowServer,corebrightnessd");
+            setProperty("NativeSandboxGrantProcess", "backboardd,WindowServer,corebrightnessd,Preferences");
             setProperty("backlight-control", true);
             // macOS BrightnessControl (BCAppleBacklightBrtControl setNits:error:) refuses direct AppleARMBacklight
             // writes unless dfr-brightness-control or force-brightness-control is present as a 1-byte non-zero OSData.
@@ -217,25 +335,20 @@ public:
         request = IOTimerEventSource::timerEventSource(this,&ShengBacklight::requestFired);
         if (!loop || !request || loop->addEventSource(request)) return false;
         __atomic_store_n(&gBacklightInstance, this, __ATOMIC_RELEASE);
+        unsigned saved=__atomic_load_n(&soc_saved_dbv,__ATOMIC_ACQUIRE);
+        if(saved) level=saved;
+        report(true);
         publishFirst();
+        publishAlsService();
+        if(saved) onDisplayWake();
+        startRate();
+        startSensorTimer();
         return true;
     }
     void onDisplayWake() {
-        if (request) {
-            uint64_t expected = 0;
-            const uint32_t cur = target ? target : level;
-            __atomic_compare_exchange_n(&gRequest, &expected, 1ull << 63 | (uint64_t)cur << 16,
-                                        false, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
-            request->setTimeoutMS(50);
-        }
+        if(request) request->setTimeoutMS(30);
     }
-    // Level for signed 16.16 nits, proportional as the LED current is; a lit panel never rounds down to off.
-    static uint32_t levelForNits(int32_t fixed) {
-        if (fixed <= 0) return 0;
-        const uint64_t scale = (uint64_t)kMaxNits << 16;
-        const uint64_t scaled = ((uint64_t)fixed * kMaxLevel + scale / 2) / scale;
-        return scaled < 1 ? 1 : scaled > kMaxLevel ? kMaxLevel : (uint32_t)scaled;
-    }
+    static uint32_t levelForNits(int32_t fixed) {return socLevel(fixed);}
     IOReturn setProperties(OSObject *properties) override {
         OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
         if (!dictionary) return kIOReturnBadArgument;
@@ -243,8 +356,34 @@ public:
         // fade period in 16.16 seconds.
         uint32_t goal;
         uint64_t milliseconds = 0;
+        char name[32]={};
+        proc_selfname(name,sizeof name);
+        const bool prefs=!strcmp(name,"Preferences");
+        if(prefs || dictionary->getObject("SocAutoBrightness") || dictionary->getObject("SocManualSlider") || dictionary->getObject("SocAlsMatch")) {
+            if(dictionary->getCount()!=1 || (!prefs && strcmp(name,"backboardd")) ||
+               !socBrightnessClient(prefs)) return kIOReturnNotPermitted;
+            if(OSNumber *v=OSDynamicCast(OSNumber,dictionary->getObject("SocAutoBrightness"))) {
+                if(v->unsigned64BitValue()>1) return kIOReturnBadArgument;
+                __atomic_add_fetch(prefs ? &preferencesModes : &boardModes,1u,__ATOMIC_RELAXED);
+                setAutomatic(v->unsigned32BitValue()!=0);
+                return kIOReturnSuccess;
+            }
+            if(!prefs) {
+                if(OSNumber *match=OSDynamicCast(OSNumber,dictionary->getObject("SocAlsMatch"))) {
+                    if(match->unsigned64BitValue()>1) return kIOReturnBadArgument;
+                    return setProperty("SocAlsMatch",match) ? kIOReturnSuccess : kIOReturnError;
+                }
+                OSNumber *v=OSDynamicCast(OSNumber,dictionary->getObject("SocManualSlider"));
+                if(!v || v->unsigned64BitValue()>65536) return kIOReturnBadArgument;
+                noteSlider(v->unsigned32BitValue(),sheng_als_now_ms());
+                return kIOReturnSuccess;
+            }
+            return kIOReturnNotPermitted;
+        }
+        int32_t rawNits = -1;
         if (OSNumber *nits = OSDynamicCast(OSNumber, dictionary->getObject("brightness-nits"))) {
-            goal = levelForNits((int32_t)nits->unsigned32BitValue());
+            rawNits = (int32_t)nits->unsigned32BitValue();
+            goal = levelForNits(rawNits);
         } else if (OSNumber *brightness = OSDynamicCast(OSNumber, dictionary->getObject("brightness"))) {
             OSNumber *fadePeriod = OSDynamicCast(OSNumber, dictionary->getObject("FadePeriod"));
             const int32_t requested = (int32_t)brightness->unsigned32BitValue();
@@ -254,15 +393,25 @@ public:
         } else {
             return kIOReturnSuccess;
         }
+        const unsigned seq=__atomic_load_n(&gUiEpoch,__ATOMIC_ACQUIRE);
+        if (!goal || __atomic_load_n(&gDisplayBlanked,__ATOMIC_ACQUIRE)) return kIOReturnSuccess;
+        goal=M11Panel::dbv(goal);
         bump(1);
+        const int32_t reqNum = native_backlight_stats[1];
+        if (reqNum <= 16 || goal == 0 || goal <= 100 || (reqNum % 10) == 0) {
+            IOLog("m11-bl: req#%d rawNits=0x%x(%d.%02d) goal=%u fade=%llu blank=%u\n",
+                  reqNum, (unsigned)rawNits, rawNits >> 16, ((rawNits & 0xffff) * 100) >> 16,
+                  goal, milliseconds, __atomic_load_n(&gDisplayBlanked, __ATOMIC_ACQUIRE));
+        }
         native_backlight_request[0] = (int32_t)goal;
         native_backlight_request[1] = (int32_t)milliseconds;
         // Handed to the work loop without waiting for it (a runAction here blocks backboardd's brightness thread on the work loop's
         // gate; int-277 got 53 requests in the first 41 s and none after): a newer request replaces one not yet taken. The request timer, not
         // the interrupt source, carries it: int-278 signalled the interrupt source for 345 requests and wrote none.
-        __atomic_store_n(&gRequest, 1ull << 63 | (uint64_t)goal << 16 | milliseconds, __ATOMIC_RELEASE);
+        const uint64_t fromNits=rawNits>0 ? (1ull<<62) : 0ull;
+        const uint64_t narrow=compressedMilliNits(rawNits);
+        __atomic_store_n(&gRequest,(1ull<<63)|fromNits|(narrow<<48)|(uint64_t(seq)<<16)|goal,__ATOMIC_RELEASE);
         request->setTimeoutMS(1);
-        publish(goal);
         return kIOReturnSuccess;
     }
 };
@@ -298,16 +447,39 @@ extern "C" void sheng_backlight_start(void) {
 // 16K board bridge stubs for socrates M11 OLED backlight
 extern "C" {
 volatile uint32_t native_backlight_bl_en;
-void sheng_backlight_set_als(int32_t) {}
-uint64_t sheng_als_now_ms(void) { return 0; }
+void sheng_backlight_set_als(int32_t nits) {
+    const unsigned epoch=__atomic_load_n(&gUiEpoch,__ATOMIC_ACQUIRE);
+    if (nits>0 && !__atomic_load_n(&gDisplayBlanked,__ATOMIC_ACQUIRE))
+        __atomic_store_n(&gLuxPending,(uint64_t(epoch)<<32)|unsigned(nits),__ATOMIC_RELEASE);
+}
+uint64_t sheng_als_now_ms(void) {
+    uint64_t ns=0;
+    absolutetime_to_nanoseconds(mach_absolute_time(),&ns);
+    return ns/1000000;
+}
 int sheng_i2c_hub2_xfer(uint8_t, uint8_t, uint8_t *, int) { return -19; }
 void sheng_backlight_policy_refresh(void) {}
 void sheng_backlight_display(bool on) {
     const uint32_t prev = __atomic_exchange_n(&gDisplayBlanked, on ? 0u : 1u, __ATOMIC_ACQ_REL);
-    if (on && prev) {
+    sheng_als_notify_display(on ? 1 : 0);
+    if (prev != (on ? 0u : 1u)) {
+        __atomic_add_fetch(&gUiEpoch,1u,__ATOMIC_ACQ_REL);
+        __atomic_store_n(&gLuxPending,0ull,__ATOMIC_RELEASE);
+        IOLog("m11-bl: display on=%d prevBlank=%u\n", on ? 1 : 0, prev);
+    }
+    if (prev != (on ? 0u : 1u)) {
         if (ShengBacklight *bl = __atomic_load_n(&gBacklightInstance, __ATOMIC_ACQUIRE)) {
             bl->onDisplayWake();
         }
     }
 }
+}
+
+extern "C" void soc_restore_dbv(unsigned packed) {
+    const unsigned value=packed&2047u;
+    if(value<8 || value>2047 || __atomic_load_n(&soc_user_dbv,__ATOMIC_ACQUIRE)) return;
+    __atomic_store_n(&soc_saved_off,unsigned((packed&SocOff)!=0),__ATOMIC_RELEASE);
+    __atomic_store_n(&soc_saved_dbv,value,__ATOMIC_RELEASE);
+    ShengBacklight *bl=__atomic_load_n(&gBacklightInstance,__ATOMIC_ACQUIRE);
+    if(bl) bl->onDisplayWake();
 }

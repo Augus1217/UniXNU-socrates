@@ -589,6 +589,10 @@ IOA2 = Path(os.environ.get('NATIVE_IOA2_AUDIO_DIR') or
 USE_NATIVE_IOA2_AUDIO = (not MACOS) and (IOA2 / 'include/NativeIOA2Audio.h').is_file()
 # Upstream QcomDevAuth (#145) stays gated off while local ShengDevauth owns QTEE/RPMB/cover.
 USE_UPSTREAM_QCOM_DEVAUTH = False
+# Per-handset calibration must never be taken from the sheng reference kit.
+sensor_tool = DEVICE / 'scripts/extract-sensors.py'
+sensor_header = board_dir / 'SocratesSensors.generated.h'
+run(['python3', sensor_tool, '--generate', sensor_header])
 board_objects = []
 audio_extra = ('-DSHENG_NATIVE_IOA2_AUDIO=1', '-I', str(IOA2 / 'include')) if USE_NATIVE_IOA2_AUDIO else ()
 dpu9_extra = ('-I', str(ROOT / 'drivers/GopFramebuffer'), '-I', str(ROOT / 'kits/Sm8550Platform'))
@@ -596,6 +600,7 @@ for stem, extra in [('CpuFreqProbe', ()), ('ThermalProbe', ()), ('BoardClock', (
                     ('WifiAwdl', ('-I', str(WIFI / 'include'))),
                     ('BluetoothProbe', ('-I', str(BLUETOOTH / 'include'), '-I', str(ROOT / 'kits/Sm8550Platform'))),
                     ('AdspProbe', ('-I', str(ROOT / 'kits/ArmSmmu4K'), '-I', str(ROOT / 'kits/Sm8550Platform'))), ('AudioProbe', audio_extra),
+                    ('ShengFastRpc', ('-Oz', '-I', str(board_dir), '-I', str(ROOT / 'kits/ArmSmmu4K'), '-I', str(ROOT / 'kits/Sm8550Platform'))),
                     ('BacklightProbe', ()), ('DisplayTimingProbe', ()), ('ShengDisplayStandby', ()), ('ShengPanelPower', ()),
                     ('ShengDpu9Backend', dpu9_extra), ('ShengDp', ('-Oz',)),
                     ('BatteryProbe', ()), ('KeyboardProbe', ()),
@@ -629,7 +634,7 @@ if USE_NATIVE_IOA2_AUDIO:
     run(['xcrun', 'clang', '-target', TRIPLE, '-isysroot', sdk, '-c', IOA2 / 'abi/ios27-24A446/IOAudio2Bindings.S', '-o', IOA2_OUT / 'IOAudio2Bindings.o'])
     board_objects += [IOA2_OUT / 'NativeIOA2Core.o', IOA2_OUT / 'NativeIOA2Audio.late.o', IOA2_OUT / 'IOAudio2Bindings.o']
     print('Audio: pure-kernel NativeIOA2Audio bound for iPadOS 27 (24A446)')
-for stem in ('QcomMdt', 'FatVolume', 'QcomQrtr', 'SocratesMpssLink', 'SocratesMpssStatus', 'SocratesMpssBoot', 'SocratesMpssPlatform', 'SocratesRmtfs', 'ShengQrtr', 'ShengAls', 'QcomSmem', 'QcomSmp2p', 'QcomGlink', 'QcomQmp', 'QcomRpmh', 'ShengBattmgr', 'ShengChargeAuth',
+for stem in ('QcomMdt', 'FatVolume', 'QcomQrtr', 'SocratesMpssLink', 'SocratesMpssStatus', 'SocratesMpssBoot', 'SocratesMpssPlatform', 'SocratesRmtfs', 'ShengQrtr', 'ShengAls', 'ShengTftp', 'QcomSmem', 'QcomSmp2p', 'QcomGlink', 'QcomQmp', 'QcomRpmh', 'ShengBattmgr', 'ShengChargeAuth',
              'ShengGpr', 'ShengAudioReach', 'ShengCs35l43', 'ShengCs35Halo', 'MhiBoot', 'GeniI2c', 'Wn8030', 'ShengScm') + (('QcomTeeMsg', 'ShengRpmb', 'ShengDevauth') if MACOS else ('LegacyDisplaySupport27',)):
     # Cold graph/DSP-init builders shrink dramatically under -Oz (~19.6 KiB saved in __PRELINK_TEXT).
     c_extra = ('-Oz',) if stem in ('ShengAudioReach', 'ShengCs35Halo') else ()
@@ -1109,6 +1114,11 @@ sources += [Path(item['path']) for item in stock_report['inputs']]
 if stock_manifest:
     sources += [Path(stock_manifest).resolve()]
 sources += [usb_source, *usb_headers, usb_abi_path, xhci_abi_path]
+sources += [sensor_tool, sensor_header, KITS / 'M11Refresh.h', KITS / 'M11Panel.h',
+            KITS / 'ShengFastRpc.cpp', KITS / 'ShengTftp.c', KITS / 'ShengQrtr.c',
+            KITS / 'ShengAls.c', KITS / 'QcomQshAls.h', KITS / 'QcomQshPb.h']
+for directory in ('sensors', 'brightness'):
+    sources += sorted(p for p in (KITS / directory).iterdir() if p.suffix in ('.h', '.inc'))
 
 
 def source_name(path):

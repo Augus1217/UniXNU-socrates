@@ -29,6 +29,30 @@ python3 -B scripts/extract-files.py --check
 
 预检在临时目录核对通用脚本、SoC 版本、移植记录、设备树、启动参数和 `release --check` 计划。未设置 `UNIXNU_UEFI` 时跳过 ABL DTB 校验。预检不下载依赖、不编译内核、不接触手机。手动 [package 工作流](.github/workflows/package.yml) 需要预置以上依赖并带有 `socrates` 标签的 macOS 自托管 runner，仅做预检，不上传产物。
 
+## 环境光和自动亮度
+
+本节适用于 Redmi K60 Pro（socrates），iOS 27.0.1（24A446），arm64e，16 KiB 页。环境光路径基于 UniXNU-sheng 的 `7ef60815836d540da312697b89712956094d2a77`，板级适配对应 E16IR。仅验证过 OS3.0.304.0.WMKCNXM 的原厂配置、MTP 及第 14 版传感器注册表。
+
+1. 将本机引导到 TWRP，确保当前槽的 ODM 和 vendor 已映射。分区可未挂载或以只读方式挂载。电脑安装 ADB 后，在设备仓库根目录运行以下命令。多台设备连接时给第一条命令加 `--serial <序列号>`。
+
+   ```sh
+   python3 scripts/extract-sensors.py --adb
+   python3 scripts/extract-sensors.py --check
+   ```
+
+   脚本核对机型和 TWRP，按清单只读获取 ODM、vendor、persist 中的传感器文件及 soc0 属性。遇到读写挂载或清单不符会停止。已有本机导出时可用 `--source <目录>` 代替 `--adb`。目录应包含 `odm/config/`、`vendor/config/`、`vendor/sns_reg_config`、`persist/registry/` 与 `soc0/`。每台手机都需独立提取。缓存 `.cache/sensors/registry.zip`、生成的 `SocratesSensors.generated.h` 和编译后的内核含本机校准数据，请勿发布。
+
+2. 板级构建从缓存生成 266 个条目，缺少输入时会停止。保持 `als=2`、`backlight=1`、`log=1`，并应用设备补丁序列。FastRPC 的保留内存和 GPU 分配器下界需一起调整。亮度和自动模式随已有 UFS 快照保存。
+
+3. 按[界面组件说明](development/socrates-ui/README.md)构建并接入两个动态库。仅编译内核无法给设置页添加开关。用以下命令在 Mac 上检查光感、背光、设置和控制中心交互。
+
+   ```sh
+   python3 -B scripts/check-qsh-als-host.py
+   python3 -B development/brightness/check.py
+   ```
+
+实机复测时，在「辅助功能 → 显示与文字大小」关闭再打开自动亮度，查看两处滑块是否同步、最低和最高亮度能否来回调整。手动拖动后至少保持 30 秒，随后需环境光持续跨过阈值才会接管。另测锁屏唤醒、满亮度重启及冷启动首次打开电话、短信和 Safari 时是否瞬间变亮。首次打开应用的闪亮现象仍待确认。
+
 ## 触感反馈
 
 在上面的环境中初始化 UniXNU 的 `drivers/NativeIOA2Audio` 后，运行两项主机测试。第二项会编译该驱动的 C 核心，并用模拟寄存器和定时器测试板级代码。
