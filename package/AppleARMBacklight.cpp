@@ -51,6 +51,12 @@ extern volatile int32_t native_als_stats[16],native_qrtr_stats[16],native_fastrp
 extern volatile int32_t soc_sns_aux[5][6];
 int soc_aux_read(unsigned,uint32_t *);
 void soc_aux_retry(void);
+void soc_lift_enable(unsigned);
+extern uint32_t soc_pickup[12];
+extern uint32_t soc_pick_trace[2][12],soc_pick_log[32][12],soc_pick_seq;
+
+uint32_t soc_lift_stamp(void);
+extern uint32_t soc_lift_diag[5];
 int soc_voice_lease(void) __attribute__((weak_import));
 extern volatile int32_t soc_voice_stats[12] __attribute__((weak_import));
 extern volatile uint32_t native_als_ev_stats[16],soc_sensor_fs[16],soc_sensor_boot[16];
@@ -161,6 +167,39 @@ class ShengBacklight : public IOService {
         soc_aux_retry();
         self->publishAux(off,3,4);
         const bool active=&soc_voice_lease && &soc_voice_stats && soc_voice_lease()!=0;
+        uint32_t head=__atomic_load_n(&soc_pick_seq,__ATOMIC_ACQUIRE);
+        if(head!=self->pickHead){
+            bool stable=true;
+            for(unsigned i=0;i<32;i++){
+                uint32_t *r=soc_pick_log[i];
+                for(unsigned k=0;k<12;k++)self->pickRows[i][k]=__atomic_load_n(r+k,__ATOMIC_SEQ_CST);
+                if(self->pickRows[i][0]!=__atomic_load_n(r,__ATOMIC_SEQ_CST))stable=false;
+            }
+            if(stable && head==__atomic_load_n(&soc_pick_seq,__ATOMIC_ACQUIRE) &&
+               self->setProperty("SocPickupLog",self->pickRows,sizeof self->pickRows))self->pickHead=head;
+        }
+        uint32_t trace[2][12];
+        for(unsigned i=0;i<2;i++)for(unsigned k=0;k<12;k++)
+            trace[i][k]=__atomic_load_n(&soc_pick_trace[i][k],__ATOMIC_RELAXED);
+        if(memcmp(self->prevTrace,trace,sizeof trace) && self->setProperty("SocPickupTrace",trace,sizeof trace))
+            memcpy(self->prevTrace,trace,sizeof trace);
+        uint32_t pick[12];
+        for(unsigned j=0;j<12;j++)pick[j]=__atomic_load_n(&soc_pickup[j],__ATOMIC_RELAXED);
+        if(memcmp(self->lastPick,pick,sizeof pick) && self->setProperty("SocPickup",pick,sizeof pick))
+            memcpy(self->lastPick,pick,sizeof pick);
+        uint32_t stamp=off && !active?soc_lift_stamp():0;
+        if(off || self->liftPublished) {
+            uint32_t diag[11]={(uint32_t)now,(uint32_t)off,(uint32_t)active};
+            for(unsigned k=0;k<5;k++)diag[k+3]=__atomic_load_n(&soc_lift_diag[k],__ATOMIC_RELAXED);
+            uint32_t v[7]={};
+            if(soc_aux_read(0,v)>0)for(unsigned k=0;k<3;k++)diag[8+k]=v[3+k];
+            self->setProperty("SocLiftDiag",(void*)diag,sizeof diag);
+        }
+        if(stamp && (uint32_t)now-stamp<1450u) {
+            if(self->setProperty("SocLift",(void*)&stamp,sizeof stamp))self->liftPublished=true;
+        } else if(self->liftPublished) {
+            self->removeProperty("SocLift");self->liftPublished=false;
+        }
         if(active) {
             uint32_t f[7]={};
             bool ok=soc_aux_read(3,f)>0 && f[2]==4 && f[3]<=1;
@@ -205,6 +244,11 @@ class ShengBacklight : public IOService {
     void startSensorTimer() {
         unsigned mode=0;
         if (!PE_parse_boot_argn("als",&mode,sizeof mode) || !mode || mode>2) return;
+        auto *event=IOTimerEventSource::timerEventSource(this,&ShengBacklight::liftFired);
+        if(event){
+            if(!loop->addEventSource(event))__atomic_store_n(&liftTimer,event,__ATOMIC_RELEASE);
+            else event->release();
+        }
         sensorTimer=IOTimerEventSource::timerEventSource(this,&ShengBacklight::sensorFired);
         if (sensorTimer && !loop->addEventSource(sensorTimer)) sensorTimer->setTimeoutMS(500);
     }
@@ -372,6 +416,10 @@ public:
         if(request) request->setTimeoutMS(30);
     }
     static uint32_t levelForNits(int32_t fixed) {return socLevel(fixed);}
+    void signalLift(){
+        auto *event=__atomic_load_n(&liftTimer,__ATOMIC_ACQUIRE);
+        if(event)event->setTimeoutMS(1);
+    }
     IOReturn setProperties(OSObject *properties) override {
         OSDictionary *dictionary = OSDynamicCast(OSDictionary, properties);
         if (!dictionary) return kIOReturnBadArgument;
@@ -381,6 +429,18 @@ public:
         uint64_t milliseconds = 0;
         char name[32]={};
         proc_selfname(name,sizeof name);
+        if(OSObject *obj=dictionary->getObject("SocLiftEnabled")){
+            OSNumber *v=OSDynamicCast(OSNumber,obj);
+            if(!v || v->unsigned64BitValue()>1 || dictionary->getCount()!=1)return kIOReturnBadArgument;
+            if(strcmp(name,"SpringBoard"))return kIOReturnNotPermitted;
+            struct vnode *vp=proc_getexecutablevnode_noblock(current_proc());
+            if(!vp)return kIOReturnNotPermitted;
+            char path[256]={};int n=sizeof path;
+            int rc=vn_getpath(vp,path,&n);vnode_put(vp);
+            if(rc || strcmp(path,"/System/Library/CoreServices/SpringBoard.app/SpringBoard"))return kIOReturnNotPermitted;
+            soc_lift_enable(v->unsigned32BitValue());
+            return kIOReturnSuccess;
+        }
         const bool prefs=!strcmp(name,"Preferences");
         if(prefs || dictionary->getObject("SocAutoBrightness") || dictionary->getObject("SocManualSlider") || dictionary->getObject("SocAlsMatch")) {
             if(dictionary->getCount()!=1 || (!prefs && strcmp(name,"backboardd")) ||
@@ -505,4 +565,10 @@ extern "C" void soc_restore_dbv(unsigned packed) {
     __atomic_store_n(&soc_saved_dbv,value,__ATOMIC_RELEASE);
     ShengBacklight *bl=__atomic_load_n(&gBacklightInstance,__ATOMIC_ACQUIRE);
     if(bl) bl->onDisplayWake();
+}
+
+extern "C" void soc_lift_signal(void);
+extern "C" void soc_lift_signal(void){
+    auto *bl=__atomic_load_n(&gBacklightInstance,__ATOMIC_ACQUIRE);
+    if(bl)bl->signalLift();
 }

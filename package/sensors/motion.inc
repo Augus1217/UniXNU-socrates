@@ -14,8 +14,17 @@ int soc_aux_read(unsigned i,uint32_t *out);
 void soc_aux_retry(void);
 extern int soc_voice_lease(void) __attribute__((weak_import));
 static int aux_call(void) {return &soc_voice_lease && soc_voice_lease();}
+#include "Lift.h"
+static SocLift lift;
+static uint32_t liftStamp,farReady,liftCount;
+uint32_t soc_lift_diag[5]; /* off samples, proximity clear, phase, count, last event */
+uint32_t soc_lift_stamp(void);
+uint32_t soc_lift_stamp(void) {
+    return __atomic_load_n(&liftStamp,__ATOMIC_ACQUIRE);
+}
+#include "pickup.inc"
 static unsigned aux_wanted(unsigned i) {
-    return __atomic_load_n(&gAls.display_active,__ATOMIC_ACQUIRE) || (i==Prox && aux_call());
+    return __atomic_load_n(&gAls.display_active,__ATOMIC_ACQUIRE) || i==Prox || (i==Accel && __atomic_load_n(&liftEnabled,__ATOMIC_ACQUIRE));
 }
 void soc_aux_retry(void) {
     static int last;
@@ -42,6 +51,9 @@ int soc_aux_read(unsigned i,uint32_t *out) {
     return i>=Prox || (uint32_t)now_ms()-out[1]<2000u;
 }
 static void aux_clear(void) {
+    pickupClear();
+    lift=(SocLift){0};farReady=0;
+    __atomic_store_n(&liftStamp,0u,__ATOMIC_RELEASE);
     for(unsigned i=0;i<NumAux;i++) {
         aux_suid[i]=(QshSuid){0,0};
         retry_at[i]=0; tries[i]=0;
@@ -53,11 +65,18 @@ static void aux_clear(void) {
 void soc_aux_step(void) {
     if(!gAls.svc_up || !gAls.suid_req_sent) return;
 
-    unsigned pending=0;
+    unsigned off=!__atomic_load_n(&gAls.display_active,__ATOMIC_ACQUIRE);
+    if(!off || !__atomic_load_n(&liftEnabled,__ATOMIC_ACQUIRE) || aux_call()){
+        lift=(SocLift){0};
+        __atomic_store_n(&liftStamp,0u,__ATOMIC_RELEASE);
+    }
+    unsigned pending=pickupStep(off);
+    if(burstUntil && (now_ms()>=burstUntil || !off || !farReady || aux_call()))endBurst();
+    if(burstUntil)pending=1;
     uint8_t msg[160];
     for(unsigned i=0;i<NumAux;i++) {
         volatile int32_t *v=soc_sns_aux[i];
-        const unsigned on=aux_wanted(i);
+        const unsigned on=aux_wanted(i) && !(i==Accel && off && pickupAck && !burstUntil);
         int running=v[0]==3 || v[0]==4;
         int lookup=v[0]<=1;
         if(v[0]==-3 || (!on && !running) || (on && running)) continue;
@@ -121,6 +140,7 @@ static int prox_fields(const QshEventParsed *ev,unsigned *xyz) {
     return rc==QSHPB_END && (mask&2u);
 }
 static int aux_receive(const QshEventParsed *ev) {
+    if(pickupReceive(ev))return 1;
     for(unsigned i=0;i<NumAux;i++) {
         volatile int32_t *v=soc_sns_aux[i];
         if(ev->has_suid_resp && str_eq(ev->suid_data_type,aux_names[i])) {
@@ -161,6 +181,33 @@ static int aux_receive(const QshEventParsed *ev) {
         v[1]=v[1]==0x7fffffff?1:v[1]+1;
         v[0]=4;
         aux_publish(i,fmt);
+        if(i==Prox) {
+            farReady=fmt==4 && xyz[0]==0;
+            if(!farReady) {if(burstUntil){endBurst();soc_aux_wake();}__atomic_store_n(&liftStamp,0u,__ATOMIC_RELEASE);}
+        }
+        if(i==Accel) {
+            uint32_t t=(uint32_t)now_ms();
+            unsigned screen=__atomic_load_n(&gAls.display_active,__ATOMIC_ACQUIRE);
+            if(!screen) __atomic_add_fetch(&soc_lift_diag[0],1u,__ATOMIC_RELAXED);
+            if(!screen && pickupAck && (!burstUntil || now_ms()>=burstUntil))return 1;
+            if(firstVector && !screen && farReady && !aux_call()){
+                firstVector=0;
+                lift=(SocLift){.last=t,.move=t,.phase=2};
+            }
+            if(screen || aux_call()) {
+                lift=(SocLift){0};
+                __atomic_store_n(&liftStamp,0u,__ATOMIC_RELEASE);
+            } else if(liftPush(&lift,t,liftAxis(xyz[0]),liftAxis(xyz[1]),liftAxis(xyz[2]),farReady))
+            {
+                __atomic_store_n(&liftStamp,t,__ATOMIC_RELEASE);
+                __atomic_store_n(&soc_lift_diag[3],++liftCount,__ATOMIC_RELAXED);
+                __atomic_store_n(&soc_lift_diag[4],t,__ATOMIC_RELAXED);
+                pickLog(0,0,NULL); // software detection marker
+                soc_lift_signal();
+            }
+            __atomic_store_n(&soc_lift_diag[1],farReady,__ATOMIC_RELAXED);
+            __atomic_store_n(&soc_lift_diag[2],lift.phase,__ATOMIC_RELAXED);
+        }
         return 1;
     }
     return 0;

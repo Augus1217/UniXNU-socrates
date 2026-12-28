@@ -154,6 +154,8 @@ paths = [
   "development/socrates-ui/Proximity.inc",
   "development/socrates-ui/Rotation.h",
   "development/socrates-ui/Rotation.inc",
+  "development/socrates-ui/Lift.inc",
+  "development/socrates-ui/lift-test.c",
   "development/socrates-ui/proximity-test.c",
   "development/socrates-ui/rotation-test.c",
   "scripts/check-qsh-als-host.py",
@@ -170,7 +172,8 @@ configuration = ["backlight=1，als=2，log=1，vsync=120。手动调节 DBV 40 
 procedure = ["按 BUILDING.md 采集并验证传感器缓存，构建两个界面库，接入附加包与内核。"]
 findings = ["工作区实机已验证 M11 OLED 背光、120 Hz、灵动岛位置和键盘输入。环境光可驱动调光，E16IR 切换自动亮度后可以手动调节。",
   "E16IR 通过 QRTR、TFTP 和 FastRPC 加载本机光感注册表。主机测试覆盖开关切换、滑块回跳、息屏恢复、环境光防抖和传感器服务发布。",
-  "E16JD 实机确认屏幕旋转，E16JF 实机确认听筒通话遮挡熄屏、移开亮屏。SpringBoard 读取 SocAccelerometer 和 SocCallProximity。免提和蓝牙仅验证主机判断逻辑。"]
+  "E16JD 实机确认屏幕旋转，E16JF 实机确认听筒通话遮挡熄屏、移开亮屏。SpringBoard 读取 SocAccelerometer 和 SocCallProximity。免提和蓝牙仅验证主机判断逻辑。",
+  "E16JO 测试镜像在 SSC 确认 pickup 订阅后停止熄屏连续加速度采样。三次拿起均在 DSP 事件后通过姿态判断，静置时采样计数保持不变。开关同步到驱动返回 0xe00002e2，待机功耗未测。"]
 completion = ["主机检查亮度映射、自动调光、滑块回跳及息屏恢复。"]
 limits = ["仓库整合版尚未完整构建或刷机。冷启动首次打开应用瞬间变亮的问题尚未确认解决。"]
 next_action = ["从本仓库干净构建并复测开关、滑块、满亮度重启与应用首次启动。"]

@@ -181,6 +181,7 @@ static void als_receive(void *ctx, QcomQrtr *q, uint32_t port, uint32_t node, ui
         native_als_ev_stats[0] = native_als_ev_stats[0] + 1u;
         if (qsh_qmi_extract_resp_err(data, length, &res_err) == 0) {
             native_als_ev_stats[1] = res_err;
+            if(qsh_rd16(data+3)==QSH_SNS_CLIENT_REQ_MSG)pickupReply(qsh_rd16(data+1),res_err);
         }
         return;
     }

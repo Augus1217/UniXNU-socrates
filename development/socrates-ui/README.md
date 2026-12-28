@@ -62,6 +62,14 @@ sh development/socrates-ui/check-ui.sh addons/NativeAdrenoMetal.bundle light/lib
 - SpringBoard 读取 AppleARMBacklight 的 SocAccelerometer，遵循旋转锁定。设备竖直握持时判定方向，平放或数据过期时不强制旋转。
 - 通话版需要在具备 voiceGranted 和 voice.requestedCall 的 AudioProbe.cpp 末尾包含 development/baseband/VoiceLease.inc，并导出 C 链接的 volatile int32_t soc_voice_stats[12]。第 0 项为 DSP 阶段（10 表示运行），第 7 项为免提标记。请勿重复定义 soc_voice_lease。
 - 当前基础音频源码缺少这套通话接口。缺少接口时不发布 SocCallProximity，普通旋转仍可使用。实机记录仅对应上述测试镜像。
-- 通话期间距离传感器在熄屏后继续订阅，挂断时撤销请求。系统未识别听筒时使用 DSP 路由判断。系统明确报告外接设备或免提时不触发。
+- 熄屏后仍保留距离传感器订阅，挂断时停止发布通话状态。系统未识别听筒时使用 DSP 路由判断。系统明确报告外接设备或免提时不触发。
 
 在仓库根目录执行 `python3 scripts/check-qsh-als-host.py` 运行传感器和界面判定测试。
+
+## 抬起唤醒（E16JO）
+
+熄屏后，SSC 确认 pickup 订阅成功时，驱动停止连续请求加速度数据。匹配实机采集的 1024 事件后，驱动开启 1.4 秒采样窗口。手机抬高约 30° 并稳定 80 毫秒后，SpringBoard 请求点亮锁屏。通话、顶部遮挡和过期事件不会直接触发亮屏。未收到成功应答时沿用加速度识别。
+
+在 E16JO 测试镜像上，三次拿起都通过了姿态判断，静置时熄屏采样计数保持不变。可用 SocPickupTrace 核对订阅应答，用 SocLiftDiag 核对采样计数，用 SocPickupLog 对照最近 32 条事件和软件识别时间。设备日志和校准数据留在本机。
+
+SpringBoard 读取系统开关，但向驱动同步时返回 0xe00002e2。关闭开关后不能保证底层停止采样。待机功耗和仓库整合版本的实机表现尚未验证。

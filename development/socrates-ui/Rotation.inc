@@ -60,10 +60,14 @@ static void socOrientationNotify(unsigned pose) {
     }
 }
 #include "Proximity.inc"
+#include "Lift.inc"
 static void socRotationStart(void) {
     static dispatch_source_t timer;
     if(timer)return;
     dispatch_queue_t q=dispatch_queue_create("org.unixnu.socrates.rotation",DISPATCH_QUEUE_SERIAL);
+    dispatch_async(q,^{socLiftObserve(q);});
+    for(int i=2;i<=32;i*=4)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)i*NSEC_PER_SEC),dispatch_get_main_queue(),^{socLiftSync();dispatch_async(q,^{socLiftObserve(q);});});
+    [[NSNotificationCenter defaultCenter] addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n){socLiftSync();}];
     timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,q);
     if(!timer)return;
     dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),125*NSEC_PER_MSEC,20*NSEC_PER_MSEC);
@@ -75,7 +79,7 @@ static void socRotationStart(void) {
             static uint32_t last;
             uint32_t now=socRotationNow();
             static BOOL inCall;
-            if(miss>=4 && !inCall && now-last<750u)return;
+            if(miss>=4 && !inCall && now-last<350u)return;
             last=now;
             if(!port) {
                 CFMutableDictionaryRef m=IOServiceMatching("AppleARMBacklight");
@@ -85,6 +89,7 @@ static void socRotationStart(void) {
             id value=port?CFBridgingRelease(IORegistryEntryCreateCFProperty(port,CFSTR("SocAccelerometer"),NULL,0)):nil;
             uint32_t frame[7];
             BOOL ok=[value isKindOfClass:NSData.class] && [value length]==sizeof frame;
+            if(!ok && !inCall)socLiftPoll(port);
             if(ok) { [value getBytes:frame length:sizeof frame];miss=0; }
             else if(++miss==4 && !inCall && port) { IOObjectRelease(port); port=0; }
             unsigned pose=socPosePush(&filter,ok?frame:NULL,socRotationNow());
@@ -101,5 +106,5 @@ static void socRotationStart(void) {
         }
     });
     dispatch_resume(timer);
-    NSLog(@"[SocRotate] E16JF start");
+    NSLog(@"[SocRotate] E16JO start");
 }
