@@ -49,6 +49,10 @@ Window gDsi, gDisp;
 extern "C" {
 extern volatile int32_t native_als_stats[16],native_qrtr_stats[16],native_fastrpc_stats[16],native_tftp_stats[8];
 extern volatile int32_t soc_sns_aux[5][6];
+int soc_aux_read(unsigned,uint32_t *);
+void soc_aux_retry(void);
+int soc_voice_lease(void) __attribute__((weak_import));
+extern volatile int32_t soc_voice_stats[12] __attribute__((weak_import));
 extern volatile uint32_t native_als_ev_stats[16],soc_sensor_fs[16],soc_sensor_boot[16];
 extern volatile unsigned socrates_springboard_ready;
 uint64_t sheng_als_now_ms(void);
@@ -153,9 +157,27 @@ class ShengBacklight : public IOService {
         const uint64_t now=sheng_als_now_ms();
         if (!self->target || off || self->epoch!=__atomic_load_n(&gUiEpoch,__ATOMIC_ACQUIRE))
             self->service(now);
+        self->publishAux(off,0,1);
+        soc_aux_retry();
+        self->publishAux(off,3,4);
+        const bool active=&soc_voice_lease && &soc_voice_stats && soc_voice_lease()!=0;
+        if(active) {
+            uint32_t f[7]={};
+            bool ok=soc_aux_read(3,f)>0 && f[2]==4 && f[3]<=1;
+            const int32_t stage=__atomic_load_n(&soc_voice_stats[0],__ATOMIC_ACQUIRE);
+            const int32_t speaker=__atomic_load_n(&soc_voice_stats[7],__ATOMIC_ACQUIRE);
+            uint32_t data[]={(uint32_t)now,(uint32_t)off,f[0],f[3],(uint32_t)ok,
+                             (uint32_t)stage,(uint32_t)speaker};
+            if(self->setProperty("SocCallProximity",(void*)data,sizeof data)) self->callPublished=true;
+        } else if(self->callPublished) {
+            self->removeProperty("SocCallProximity");
+            self->callPublished=false;
+        }
         if(now-self->lastDiag<480 && !off) {timer->setTimeoutMS(100);return;}
         self->lastDiag=now;
         if(!off) self->refreshAlsService();
+        self->publishAux(off,1,3);
+        self->publishAux(off,4,5);
         if (!off) {
             unsigned record[128]={};
             for(unsigned i=0;i<16;i++) {
@@ -178,7 +200,7 @@ class ShengBacklight : public IOService {
                 self->setProperty("SocratesSensors",record,sizeof(record)))
                 memcpy(self->sensorLast,record,sizeof record);
         }
-        timer->setTimeoutMS(off ? 500 : 100);
+        timer->setTimeoutMS(off && !active ? 500 : 100);
     }
     void startSensorTimer() {
         unsigned mode=0;
@@ -299,6 +321,7 @@ class ShengBacklight : public IOService {
         *reinterpret_cast<uintptr_t **>(this) = copy;
         return true;
     }
+    #include "sensors/Publish.inc"
     #include "brightness/AlsService.inc"
     void publishFirst() {
         // CoreBrightness finds the backlight by backlight-control = true and takes it for the built-in display's only when

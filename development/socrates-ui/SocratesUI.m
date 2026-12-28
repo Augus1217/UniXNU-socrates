@@ -442,6 +442,7 @@ static void installHooks(void) {
 }
 
 #include "Slider.inc"
+#include "Rotation.inc"
 
 __attribute__((constructor)) static void socratesUIInit(void) {
     @autoreleasepool {
@@ -469,7 +470,7 @@ __attribute__((constructor)) static void socratesUIInit(void) {
             else dispatch_async(dispatch_get_main_queue(), ^{socSettingsStart();});
         }
         if (spring || [process isEqualToString:@"ControlCenter"]) {
-            dispatch_async(dispatch_get_main_queue(), ^{ socBrightnessStart(spring); });
+            dispatch_async(dispatch_get_main_queue(), ^{ socBrightnessStart(spring); if(spring) socRotationStart(); });
         }
         if (spring) {
             for (int delay = 5; delay <= 20; delay *= 2)

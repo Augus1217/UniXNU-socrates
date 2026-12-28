@@ -2508,6 +2508,18 @@ static size_t compose(char *out, size_t cap, uint32_t slot, unsigned now) {
       soc_tcs_diag[1],soc_tcs_diag[2],soc_tcs_diag[3],soc_tcs_diag[4],soc_tcs_diag[5],soc_tcs_diag[6]);
     at=put(out,at,cap,row,sizeof row);
     extern volatile int32_t native_fastrpc_stats[16],native_tftp_stats[8],soc_sns_aux[5][6];
+    extern volatile uint32_t soc_aux_diag[5][4];
+    extern volatile uint32_t soc_prox_wire[6];
+    snprintf(row,sizeof row,"[sensors] prox1031 n=%u len=%u data=%08x/%08x/%08x/%08x",
+      soc_prox_wire[0],soc_prox_wire[1],soc_prox_wire[2],soc_prox_wire[3],soc_prox_wire[4],soc_prox_wire[5]);
+    at=put(out,at,cap,row,sizeof row);
+    for(unsigned i=0;i<5;i++) {
+      const volatile uint32_t *a=soc_aux_diag[i];
+      const volatile int32_t *v=soc_sns_aux[i];
+      snprintf(row,sizeof row,"[sensors] aux=%u state=%d n=%d on=%u off=%u reject=%u event=%u raw=%x/%x/%x status=%d",
+          i,v[0],v[1],a[0],a[1],a[2],a[3],(unsigned)v[2],(unsigned)v[3],(unsigned)v[4],v[5]);
+      at=put(out,at,cap,row,sizeof row);
+    }
     extern volatile uint32_t native_als_ev_stats[16];
     extern char native_fastrpc_misses[192];
     const volatile int32_t *fr=native_fastrpc_stats, *tf=native_tftp_stats;

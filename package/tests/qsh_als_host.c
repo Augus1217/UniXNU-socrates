@@ -58,6 +58,8 @@ static int mock_qrtr_send(void *ctx, const uint8_t *pkt, uint32_t len)
 
 int sheng_qrtr_register_port(uint32_t service, uint32_t instance, uint32_t port, QcomQrtrReceive receive, void *context)
 {
+    if (!service && !instance && port==0x4001u)
+        return qcom_qrtr_add_client(&gQrtr,port,receive,context);
     return qcom_qrtr_add_service(&gQrtr, service, instance, port, receive, context);
 }
 
@@ -366,10 +368,10 @@ static void test_lifecycle(void)
     sheng_als_attach();
     sheng_als_notify_display(0);
     feed_ctrl(QCOM_QRTR_NEW_SERVER, QSH_SNS_CLIENT_SVC_ID, 1u, 5u, 0x10u);
-    CHECK(gTxCount == lookups && decode_last_tx_msgid() == QSH_MSGID_SUID_REQ);
+    CHECK(gTxCount == 1u && decode_last_tx_msgid() == QSH_MSGID_SUID_REQ);
     n = build_suid_event_pb(pb, sizeof pb, "ambient_light", als);
     feed_ind_pb(5u, 0x10u, pb, n);
-    CHECK(gTxCount == lookups + 1u && decode_last_tx_msgid() == QSH_MSGID_STD_ON_CHANGE_CFG && native_als_stats[1] == 5);
+    CHECK(gTxCount == 2u && decode_last_tx_msgid() == QSH_MSGID_STD_ON_CHANGE_CFG && native_als_stats[1] == 5);
     const int32_t sup_before = native_als_stats[12];
     n = build_als_event_pb(pb, sizeof pb, als, f32_bits(150.0f), 1);
     feed_ind_pb(5u, 0x10u, pb, n);
@@ -380,12 +382,238 @@ static void test_lifecycle(void)
     CHECK(gBlUpdates == 1u && gLastBlNits == (int32_t)((140000ull << 16) / 1000u));
 }
 
+static size_t vector_event(uint8_t *out, size_t cap, QshSuid src, uint32_t lux_bits, int packed)
+{
+    uint8_t inner[32];
+    qshpb_writer iw;
+    qshpb_writer_init(&iw, inner, sizeof inner);
+    if (packed) {
+        uint8_t fp[4];
+        wr32(fp, lux_bits);
+        qshpb_put_bytes(&iw, 1u, fp, 4u);
+    } else {
+        qshpb_put_fixed32(&iw, 1u, lux_bits);
+        qshpb_put_fixed32(&iw, 1u, f32_bits(-2.0f));
+        qshpb_put_fixed32(&iw, 1u, f32_bits(9.8f));
+    }
+    qshpb_put_uint64(&iw, 2u, 3u);
+    CHECK(iw.err == QSHPB_OK);
+
+    qshpb_writer w;
+    size_t m1 = 0, m2 = 0;
+    qshpb_writer_init(&w, out, cap);
+    qshpb_submsg_begin(&w, 1u, &m1);
+    qshpb_put_fixed64(&w, 1u, src.low);
+    qshpb_put_fixed64(&w, 2u, src.high);
+    qshpb_submsg_end(&w, m1);
+    qshpb_submsg_begin(&w, 2u, &m2);
+    qshpb_put_fixed32(&w, 1u, QSH_MSGID_STD_SENSOR_EVENT);
+    qshpb_put_bytes(&w, 3u, inner, iw.pos);
+    qshpb_submsg_end(&w, m2);
+    CHECK(w.err == QSHPB_OK);
+    return w.pos;
+}static size_t prox_event(uint8_t *out, size_t cap, QshSuid src, uint32_t lux_bits, int packed)
+{
+    uint8_t inner[32];
+    qshpb_writer iw;
+    qshpb_writer_init(&iw, inner, sizeof inner);
+    if (packed) {
+        uint8_t fp[4];
+        wr32(fp, lux_bits);
+        qshpb_put_bytes(&iw, 1u, fp, 4u);
+    } else {
+        qshpb_put_uint64(&iw, 1u, lux_bits);
+    }
+    qshpb_put_uint64(&iw, 2u, 3u);
+    CHECK(iw.err == QSHPB_OK);
+
+    qshpb_writer w;
+    size_t m1 = 0, m2 = 0;
+    qshpb_writer_init(&w, out, cap);
+    qshpb_submsg_begin(&w, 1u, &m1);
+    qshpb_put_fixed64(&w, 1u, src.low);
+    qshpb_put_fixed64(&w, 2u, src.high);
+    qshpb_submsg_end(&w, m1);
+    qshpb_submsg_begin(&w, 2u, &m2);
+    qshpb_put_fixed32(&w, 1u, QSH_MSGID_STD_SENSOR_EVENT);
+    qshpb_put_bytes(&w, 3u, inner, iw.pos);
+    qshpb_submsg_end(&w, m2);
+    CHECK(w.err == QSHPB_OK);
+    return w.pos;
+}static size_t wire_event(uint8_t *out, size_t cap, QshSuid src, uint32_t lux_bits, int packed)
+{
+    uint8_t inner[32];
+    qshpb_writer iw;
+    qshpb_writer_init(&iw, inner, sizeof inner);
+    if (packed) {
+        uint8_t fp[4];
+        wr32(fp, lux_bits);
+        qshpb_put_bytes(&iw, 1u, fp, 4u);
+    } else {
+        qshpb_put_uint64(&iw, 1u, lux_bits);
+    }
+    qshpb_put_uint64(&iw, 2u, 3u);
+    CHECK(iw.err == QSHPB_OK);
+
+    qshpb_writer w;
+    size_t m1 = 0, m2 = 0;
+    qshpb_writer_init(&w, out, cap);
+    qshpb_submsg_begin(&w, 1u, &m1);
+    qshpb_put_fixed64(&w, 1u, src.low);
+    qshpb_put_fixed64(&w, 2u, src.high);
+    qshpb_submsg_end(&w, m1);
+    qshpb_submsg_begin(&w, 2u, &m2);
+    qshpb_put_fixed32(&w, 1u, 1031u);
+    qshpb_put_bytes(&w, 3u, inner, iw.pos);
+    qshpb_submsg_end(&w, m2);
+    CHECK(w.err == QSHPB_OK);
+    return w.pos;
+}static size_t invalid_prox(uint8_t *out, size_t cap, QshSuid src, uint32_t lux_bits, int packed)
+{
+    uint8_t inner[32];
+    qshpb_writer iw;
+    qshpb_writer_init(&iw, inner, sizeof inner);
+    if (packed) {
+        uint8_t fp[4];
+        wr32(fp, lux_bits);
+        qshpb_put_bytes(&iw, 1u, fp, 4u);
+    } else {
+
+        if(lux_bits==1) {qshpb_put_uint64(&iw,1u,1); qshpb_put_uint64(&iw,1u,0);}
+        if(lux_bits==2) qshpb_put_uint64(&iw,1u,0x100000000ull);
+        if(lux_bits==3) {qshpb_put_uint64(&iw,1u,1); iw.pos=1;}
+
+    }
+    qshpb_put_uint64(&iw, 2u, 3u);
+    CHECK(iw.err == QSHPB_OK);
+
+    qshpb_writer w;
+    size_t m1 = 0, m2 = 0;
+    qshpb_writer_init(&w, out, cap);
+    qshpb_submsg_begin(&w, 1u, &m1);
+    qshpb_put_fixed64(&w, 1u, src.low);
+    qshpb_put_fixed64(&w, 2u, src.high);
+    qshpb_submsg_end(&w, m1);
+    qshpb_submsg_begin(&w, 2u, &m2);
+    qshpb_put_fixed32(&w, 1u, 1031u);
+    qshpb_put_bytes(&w, 3u, inner, iw.pos);
+    qshpb_submsg_end(&w, m2);
+    CHECK(w.err == QSHPB_OK);
+    return w.pos;
+}
+
+extern volatile int32_t soc_sns_aux[5][6];
+extern void soc_aux_step(void);
+extern int soc_aux_read(unsigned,uint32_t*);
+static int testCall; int soc_voice_lease(void){return testCall;} void soc_aux_wake(void){}
+static void motion_test(void){
+    uint8_t pb[200];
+    gBootAls=2; gTxCount=0; gBlUpdates=0;
+    qcom_qrtr_init(&gQrtr,1,mock_qrtr_send,NULL);
+    sheng_als_attach();
+    CHECK(sizeof gQrtr==0xa98 && gQrtr.client_mask==1);
+    feed_ctrl(QCOM_QRTR_NEW_SERVER,400,1,5,16);
+    CHECK(gTxCount==6);
+    const QshSuid accel={7u,8u},als={9u,10u};
+    size_t n=build_suid_event_pb(pb,sizeof pb,"accel",accel);
+    feed_ind_pb(5,17,pb,n);
+    CHECK(gTxCount==6);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(gTxCount==7 && decode_last_tx_msgid()==QSH_MSGID_STD_SENSOR_CFG);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(gTxCount==7);
+    n=build_suid_event_pb(pb,sizeof pb,"ambient_light",als);
+    feed_ind_pb(5,16,pb,n);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(gTxCount==8);
+    n=vector_event(pb,sizeof pb,accel,f32_bits(1.0f),0);
+    for (unsigned i=0;i<101;++i) feed_ind_pb(5,16,pb,n);
+    CHECK(gTxCount==8);
+    CHECK(soc_sns_aux[0][1]==101 && (unsigned)soc_sns_aux[0][3]==f32_bits(-2.0f));
+    uint32_t frame[7];
+    CHECK(soc_aux_read(0,frame)==1 && frame[0]==101 && frame[4]==f32_bits(-2.0f));
+    n=vector_event(pb,sizeof pb,accel,0x7fc00000u,0);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(soc_sns_aux[0][1]==101);
+    const QshSuid back={11,12}, prox={13,14};
+    n=build_suid_event_pb(pb,sizeof pb,"ambient_light_back",back);
+    feed_ind_pb(5,16,pb,n);
+    n=build_suid_event_pb(pb,sizeof pb,"proximity",prox);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(gTxCount==10 && decode_last_tx_msgid()==QSH_MSGID_STD_ON_CHANGE_CFG);
+    n=build_als_event_pb(pb,sizeof pb,back,f32_bits(12.0f),1);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(soc_aux_read(4,frame)==1 && frame[2]==3 && frame[3]==12000);
+    n=prox_event(pb,sizeof pb,prox,1,0);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(soc_aux_read(3,frame)==1 && frame[2]==2 && frame[3]==1);
+    CHECK(gBlUpdates==0);
+    sheng_als_notify_display(0); soc_aux_step(); soc_aux_step();
+    CHECK(gTxCount==13 && decode_last_tx_msgid()==QSH_MSGID_CLIENT_DISABLE_REQ);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(!soc_aux_read(0,frame) && !soc_aux_read(3,frame) && soc_sns_aux[3][1]==1);
+    sheng_als_notify_display(1);soc_aux_step();soc_aux_step();
+    CHECK(gTxCount==16 && !soc_aux_read(0,frame));
+    n=vector_event(pb,sizeof pb,accel,f32_bits(1.0f),0);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(soc_aux_read(0,frame)==1 && frame[0]==102);
+    gNowMs+=2100;
+    CHECK(!soc_aux_read(0,frame));
+    n=build_als_event_pb(pb,sizeof pb,als,f32_bits(100.0f),1);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(gBlUpdates==1 && native_als_stats[8]==100000);
+    n=build_als_event_pb(pb,sizeof pb,als,f32_bits(0.1f),1);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(gBlUpdates==2 && native_als_stats[8]==100);
+    sheng_als_notify_manual(200<<16);
+    n=build_als_event_pb(pb,sizeof pb,als,f32_bits(4000.0f),1);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(gBlUpdates==2);
+    feed_ctrl(QCOM_QRTR_DEL_SERVER,400,1,5,16);
+    feed_ind_pb(5,16,pb,n);
+    CHECK(gBlUpdates==2 && native_als_stats[1]==1 && !soc_sns_aux[0][0]);
+    feed_ctrl(QCOM_QRTR_NEW_SERVER,400,1,5,18);
+    CHECK(gTxCount==22);
+    n=build_suid_event_pb(pb,sizeof pb,"ambient_light_back",als);
+    feed_ind_pb(5,18,pb,n);
+    n=build_suid_event_pb(pb,sizeof pb,"ambient_light",als);
+    feed_ind_pb(5,18,pb,n);
+    CHECK(gTxCount==23 && soc_sns_aux[4][0]==-3);
+    gNowMs+=3100;
+    soc_aux_step();soc_aux_step();
+    CHECK(gTxCount==27);
+    sheng_als_notify_display(0);soc_aux_step();
+    CHECK(gTxCount==27);
+    sheng_als_notify_display(1);soc_aux_step();
+    n=build_suid_event_pb(pb,sizeof pb,"proximity",prox);
+    feed_ind_pb(5,18,pb,n);
+    n=wire_event(pb,sizeof pb,als,1,0);
+    feed_ind_pb(5,18,pb,n);
+    CHECK(!soc_aux_read(3,frame));
+    for(unsigned bad=0;bad<4;bad++){
+        n=invalid_prox(pb,sizeof pb,prox,bad,0);
+        feed_ind_pb(5,18,pb,n);
+        CHECK(!soc_aux_read(3,frame));
+    }
+    for(unsigned k=0;k<2;k++){
+        n=wire_event(pb,sizeof pb,prox,k,0);
+        feed_ind_pb(5,18,pb,n);
+        CHECK(soc_aux_read(3,frame)==1 && frame[2]==4 && frame[3]==k && frame[4]==3);
+    }
+    testCall=1; sheng_als_notify_display(0); soc_aux_step();
+    CHECK(!soc_aux_read(0,frame) && soc_aux_read(3,frame)==1 && frame[3]==1);
+    n=wire_event(pb,sizeof pb,prox,0,0); feed_ind_pb(5,18,pb,n);
+    CHECK(soc_aux_read(3,frame)==1 && frame[3]==0);
+    testCall=0; soc_aux_step(); CHECK(!soc_aux_read(3,frame));
+}
+
 int main(void)
 {
     test_pb_edge_cases();
     test_f32_to_millilux();
     test_controller_behavior();
     test_lifecycle();
+    motion_test();
     printf("PASS qsh_als: %u checks\n", gChecks);
     return 0;
 }

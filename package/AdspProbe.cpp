@@ -45,6 +45,7 @@ extern "C" {
 #include "ShengAdsp.h"
 int sheng_fw_open(const char *path, void **handle, uint64_t *size);
 void sheng_qrtr_start(void);
+void soc_aux_step(void);
 int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
 void sheng_fw_close(void *handle);
 }
@@ -428,6 +429,7 @@ void serviceGlink() {
         if (volatile uint8_t *rx = item(kItemGlinkRx, &size)) qcom_glink_set_rx(&gGlink, rx, size);
     }
     qcom_glink_poll(&gGlink);
+    soc_aux_step();
     pumpSends();
     uint32_t up = 0;
     for (unsigned i = 0; i < gClientCount; ++i) if (gClients[i].glink && gClients[i].glink->up) up |= 1u << i;
@@ -750,3 +752,6 @@ extern "C" void sheng_adsp_probe(void) {
     if (!gClientLock || kernel_thread_start(adspThread, nullptr, &thread) != KERN_SUCCESS) {fail(StMapped, -7); return;}
     thread_deallocate(thread);
 }
+
+extern "C" void soc_aux_wake(void);
+extern "C" void soc_aux_wake(void) {wake(kEvSend);}

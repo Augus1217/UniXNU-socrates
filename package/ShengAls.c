@@ -232,6 +232,7 @@ static void als_receive(void *ctx, QcomQrtr *q, uint32_t port, uint32_t node, ui
         gAls.has_suid = 1;
         native_als_stats[1] = 4;
         send_enable();
+        soc_aux_step();
         return;
     }
 
@@ -331,6 +332,7 @@ void sheng_als_notify_display(int active)
     const uint32_t next = active ? 1u : 0u;
     __atomic_store_n(&gAls.display_active, next, __ATOMIC_RELEASE);
     native_als_stats[14] = (int32_t)next;
+    soc_aux_wake();
 }
 
 void sheng_als_attach(void)

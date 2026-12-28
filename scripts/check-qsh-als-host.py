@@ -14,5 +14,11 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-g', '-fsanitize=address,undefined',
                     '-I', str(PACKAGE), *[str(PACKAGE / s) for s in SOURCES], '-o', str(exe)], check=True)
     out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.strip()
+    ui = ROOT / 'development/socrates-ui'
+    for name in ('rotation-test', 'proximity-test'):
+        subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', str(ui / (name + '.c')),
+                        '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
 print(out)
 sys.exit(0 if out.startswith('PASS') else 1)

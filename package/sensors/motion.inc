@@ -1,68 +1,166 @@
-/* All send/receive state belongs to the QRTR worker. Probe actual hardware.
- * No unbounded gyro or accelerometer stream while CoreMotion is not attached. */
+/* Single writer on the ADSP worker. Screen callbacks only wake that worker. */
 enum { Accel, Gyro, Mag, Prox, BackAls, NumAux };
-static const char *const aux_names[NumAux] = {
-    "accel", "gyro", "mag", "proximity", "ambient_light_back"
-};
+static const char *const aux_names[NumAux]={"accel","gyro","mag","proximity","ambient_light_back"};
 static QshSuid aux_suid[NumAux];
-static unsigned aux_packets[NumAux];
-/* Five rows: state, samples, raw x/y/z, accuracy. States 1 lookup,
- * 2 discovered, 3 enabled, 4 sampling, 5 disable sent. */
 volatile int32_t soc_sns_aux[NumAux][6];
-
-static void aux_clear(void)
-{
-    for (unsigned i=0; i<NumAux; ++i) {
+volatile uint32_t soc_aux_diag[NumAux][4]; /* starts, stops, rejected, last event */
+static uint64_t retry_at[NumAux];
+static unsigned tries[NumAux];
+static uint32_t epoch[NumAux],sample[NumAux][7];
+static uint32_t aux_pending;
+extern void soc_aux_wake(void);
+void soc_aux_step(void);
+int soc_aux_read(unsigned i,uint32_t *out);
+void soc_aux_retry(void);
+extern int soc_voice_lease(void) __attribute__((weak_import));
+static int aux_call(void) {return &soc_voice_lease && soc_voice_lease();}
+static unsigned aux_wanted(unsigned i) {
+    return __atomic_load_n(&gAls.display_active,__ATOMIC_ACQUIRE) || (i==Prox && aux_call());
+}
+void soc_aux_retry(void) {
+    static int last;
+    int active=aux_call();
+    if(__atomic_exchange_n(&last,active,__ATOMIC_ACQ_REL)!=active){soc_aux_wake();return;}
+    if (__atomic_load_n(&aux_pending,__ATOMIC_ACQUIRE)) soc_aux_wake();
+}
+/* count, monotonic ms (mod 2^32), format, x/y/z or scalar, status */
+static void aux_publish(unsigned i,unsigned fmt) {
+    const volatile int32_t *v=soc_sns_aux[i];
+    const uint32_t data[7]={(uint32_t)v[1],(uint32_t)now_ms(),fmt,
+        (uint32_t)v[2],(uint32_t)v[3],(uint32_t)v[4],(uint32_t)v[5]};
+    __atomic_add_fetch(&epoch[i],1u,__ATOMIC_SEQ_CST);
+    for(unsigned j=0;j<7;j++) __atomic_store_n(&sample[i][j],data[j],__ATOMIC_SEQ_CST);
+    __atomic_add_fetch(&epoch[i],1u,__ATOMIC_SEQ_CST);
+}
+int soc_aux_read(unsigned i,uint32_t *out) {
+    if (i>=NumAux || !out) return -1;
+    unsigned e=__atomic_load_n(&epoch[i],__ATOMIC_SEQ_CST);
+    if(e&1u) return -1;
+    for(unsigned j=0;j<7;j++) out[j]=__atomic_load_n(&sample[i][j],__ATOMIC_SEQ_CST);
+    if(e!=__atomic_load_n(&epoch[i],__ATOMIC_SEQ_CST)) return -1;
+    if(!out[2] || !aux_wanted(i)) return 0;
+    return i>=Prox || (uint32_t)now_ms()-out[1]<2000u;
+}
+static void aux_clear(void) {
+    for(unsigned i=0;i<NumAux;i++) {
         aux_suid[i]=(QshSuid){0,0};
-        aux_packets[i]=0;
-        for (unsigned j=0;j<6;j++) soc_sns_aux[i][j]=0;
+        retry_at[i]=0; tries[i]=0;
+        for(unsigned j=0;j<6;j++) soc_sns_aux[i][j]=0;
+        aux_publish(i,0);
     }
+    __atomic_store_n(&aux_pending,0u,__ATOMIC_RELEASE);
 }
+void soc_aux_step(void) {
+    if(!gAls.svc_up || !gAls.suid_req_sent) return;
 
-static void aux_lookup(void)
-{
+    unsigned pending=0;
     uint8_t msg[160];
-    for (unsigned i=0; i<NumAux; ++i) {
-        size_t n=qsh_pb_encode_suid_lookup(msg,sizeof msg,aux_names[i]);
-        soc_sns_aux[i][0]=(n && send_pb(msg,n)==0) ? 1 : -1;
-    }
-}
-
-static int aux_receive(const QshEventParsed *ev)
-{
-    uint8_t msg[128];
-    for (unsigned i=0; i<NumAux; ++i) {
+    for(unsigned i=0;i<NumAux;i++) {
         volatile int32_t *v=soc_sns_aux[i];
-        if (ev->has_suid_resp && str_eq(ev->suid_data_type,aux_names[i])) {
-            if (!ev->found_suid.low && !ev->found_suid.high) return 1;
-            if (v[0]>=2) return 1;
-            aux_suid[i]=ev->found_suid;
-            v[0]=2;
-            if (i>=Prox) return 1;
-            /* 0x41200000 = 10Hz, no kernel floating point. */
-            size_t n=qsh_pb_encode_sensor_cfg_ex(msg,sizeof msg,aux_suid[i],
-                        0x41200000u,QSH_CLIENT_PROC_SSC,QSH_DELIVERY_NO_WAKEUP);
-            v[0]=(n && send_pb(msg,n)==0) ? 3 : -2;
+        const unsigned on=aux_wanted(i);
+        int running=v[0]==3 || v[0]==4;
+        int lookup=v[0]<=1;
+        if(v[0]==-3 || (!on && !running) || (on && running)) continue;
+        if(lookup && tries[i]>=4) continue;
+        if(retry_at[i] && now_ms()<retry_at[i]) {pending=1;continue;}
+        QshSuid id=aux_suid[i];
+        if(!lookup && gAls.has_suid && qsh_suid_eq(id,gAls.als_suid)) {v[0]=-3;continue;}
+        if(i==BackAls && !lookup && !gAls.has_suid) continue;
+        size_t n;
+        if(lookup) {
+            n=qsh_pb_encode_suid_lookup(msg,sizeof msg,aux_names[i]);
+            tries[i]++;
+        } else if(!on) n=qsh_pb_encode_client_disable(msg,sizeof msg,id);
+        else if(i>=Prox) n=qsh_pb_encode_on_change_enable(msg,sizeof msg,id);
+        else n=qsh_pb_encode_sensor_cfg_ex(msg,sizeof msg,id,0x41200000u,
+                            QSH_CLIENT_PROC_SSC,QSH_DELIVERY_NO_WAKEUP);
+        if(!n || send_pb(msg,n)!=0) {
+            retry_at[i]=now_ms()+1000; pending=1;
+            if(lookup) v[0]=-1;
+            continue;
+        }
+        if(lookup) {v[0]=1;retry_at[i]=now_ms()+3000;pending=1;continue;}
+        retry_at[i]=0;
+        v[0]=on?3:5;
+        soc_aux_diag[i][on?0:1]++;
+        aux_publish(i,0);
+    }
+    __atomic_store_n(&aux_pending,pending,__ATOMIC_RELEASE);
+}
+static void aux_lookup(void) {soc_aux_step();}
+/* Wire fields only. Never interpret an uncalibrated state as a blanking request. */
+volatile uint32_t soc_prox_wire[6];
+static int prox_fields(const QshEventParsed *ev,unsigned *xyz) {
+    const unsigned n=ev->prox1031_len;
+    soc_prox_wire[0]++;
+    soc_prox_wire[1]=n;
+    for(unsigned j=0;j<4;j++) {
+        uint32_t w=0;
+        for(unsigned k=0;k<4 && j*4+k<n;k++) w|=(uint32_t)ev->prox1031[j*4+k]<<(8*k);
+        soc_prox_wire[j+2]=w;
+    }
+    if(n>sizeof ev->prox1031) return 0;
+    qshpb_reader r;
+    qshpb_reader_init(&r,ev->prox1031,n);
+    uint32_t f=0,w=0,mask=0;
+    int rc;
+    while((rc=qshpb_next_field(&r,&f,&w))==QSHPB_OK) {
+        if(!f) return 0;
+        if(f>3 || (w!=QSHPB_WT_VARINT && w!=QSHPB_WT_I32)) {
+            if(qshpb_skip(&r,w)!=QSHPB_OK) return 0;
+            continue;
+        }
+        if(mask&(1u<<f)) return 0;
+        mask|=1u<<f;
+        if(w==QSHPB_WT_VARINT) {
+            uint64_t v=0;
+            if(qshpb_get_uint64(&r,w,&v)!=QSHPB_OK || v>0xffffffffu) return 0;
+            xyz[f-1]=(unsigned)v;
+        } else if(qshpb_get_fixed32(&r,w,&xyz[f-1])!=QSHPB_OK) return 0;
+    }
+    return rc==QSHPB_END && (mask&2u);
+}
+static int aux_receive(const QshEventParsed *ev) {
+    for(unsigned i=0;i<NumAux;i++) {
+        volatile int32_t *v=soc_sns_aux[i];
+        if(ev->has_suid_resp && str_eq(ev->suid_data_type,aux_names[i])) {
+            if(v[0]>=2 || v[0]==-3 || (!ev->found_suid.low && !ev->found_suid.high)) return 1;
+            for(unsigned k=0;k<NumAux;k++)
+                if(qsh_suid_eq(aux_suid[k],ev->found_suid)) {v[0]=-3;return 1;}
+            aux_suid[i]=ev->found_suid; v[0]=2;retry_at[i]=0;
+            soc_aux_step();
             return 1;
         }
-        if (i>=Prox || v[0]<3 || !ev->has_sensor_data ||
-            !qsh_suid_eq(ev->src_suid,aux_suid[i])) continue;
-        if (v[0]==5) return 1;
-        if (v[1]<100 && ev->data_count>=3) {
-            int valid=1;
-            for (unsigned j=0;j<3;++j)
-                if ((ev->data_bits[j]&0x7f800000u)==0x7f800000u) valid=0;
-            if (valid) {
-                for (unsigned j=0;j<3;++j) v[j+2]=(int32_t)ev->data_bits[j];
-                v[5]=(int32_t)ev->accuracy;
-                v[1]++;
-                v[0]=4;
+        if(v[0]<2 || !qsh_suid_eq(ev->src_suid,aux_suid[i])) continue;
+        if(gAls.has_suid && qsh_suid_eq(ev->src_suid,gAls.als_suid)) return 0;
+        if(ev->ev_count) soc_aux_diag[i][3]=ev->ev_msg_ids[ev->ev_count>8?7:ev->ev_count-1];
+        if((v[0]!=3 && v[0]!=4)||!aux_wanted(i)) return 1;
+        unsigned fmt=1, xyz[3]={0};
+        if(i==Prox && ev->prox1031_len) {
+            if(!prox_fields(ev,xyz)) {soc_aux_diag[i][2]++;return 1;}
+            fmt=4;
+        } else if(i==Prox && ev->aux_enum_valid) {
+            fmt=2; xyz[0]=ev->aux_enum;
+        } else {
+            unsigned count=i<Prox?3:1;
+            if(!ev->has_sensor_data || ev->data_count<count) {
+                if(ev->has_sensor_data || ev->error_code) soc_aux_diag[i][2]++;
+                return 1;
+            }
+            for(unsigned j=0;j<count;j++) {
+                xyz[j]=ev->data_bits[j];
+                if((xyz[j]&0x7f800000u)==0x7f800000u) {soc_aux_diag[i][2]++;return 1;}
+            }
+            if(i==BackAls) {
+                if(!qsh_f32_bits_to_millilux(xyz[0],&xyz[0])) {soc_aux_diag[i][2]++;return 1;}
+                fmt=3;
             }
         }
-        if (++aux_packets[i]>=100 || !__atomic_load_n(&gAls.display_active,__ATOMIC_ACQUIRE)) {
-            size_t n=qsh_pb_encode_client_disable(msg,sizeof msg,aux_suid[i]);
-            if (n && send_pb(msg,n)==0) v[0]=5;
-        }
+        for(unsigned j=0;j<3;j++) v[2+j]=(int32_t)xyz[j];
+        v[5]=(int32_t)ev->accuracy;
+        v[1]=v[1]==0x7fffffff?1:v[1]+1;
+        v[0]=4;
+        aux_publish(i,fmt);
         return 1;
     }
     return 0;

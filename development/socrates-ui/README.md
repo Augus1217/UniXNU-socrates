@@ -54,3 +54,14 @@ python3 development/socrates-ui/check-edge.py drivers/ShengHidInput
 ```sh
 sh development/socrates-ui/check-ui.sh addons/NativeAdrenoMetal.bundle light/lib/SocratesUI.dylib
 ```
+
+## 屏幕旋转与通话距离感应
+
+目标为 socrates、iOS 27.0.1 (24A446)、arm64e、16 KiB。E16JD 实机确认旋转正常，E16JF 实机确认听筒通话遮挡熄屏和移开亮屏。免提和蓝牙分支仅做主机逻辑测试。
+
+- SpringBoard 读取 AppleARMBacklight 的 SocAccelerometer，遵循旋转锁定。设备竖直握持时判定方向，平放或数据过期时不强制旋转。
+- 通话版需要在具备 voiceGranted 和 voice.requestedCall 的 AudioProbe.cpp 末尾包含 development/baseband/VoiceLease.inc，并导出 C 链接的 volatile int32_t soc_voice_stats[12]。第 0 项为 DSP 阶段（10 表示运行），第 7 项为免提标记。请勿重复定义 soc_voice_lease。
+- 当前基础音频源码缺少这套通话接口。缺少接口时不发布 SocCallProximity，普通旋转仍可使用。实机记录仅对应上述测试镜像。
+- 通话期间距离传感器在熄屏后继续订阅，挂断时撤销请求。系统未识别听筒时使用 DSP 路由判断。系统明确报告外接设备或免提时不触发。
+
+在仓库根目录执行 `python3 scripts/check-qsh-als-host.py` 运行传感器和界面判定测试。

@@ -281,6 +281,9 @@ typedef struct {
     char suid_data_type[32];
     QshSuid found_suid;
     int has_sensor_data;
+    uint32_t prox1031_len;
+    uint8_t prox1031[64];
+    uint32_t aux_enum_valid, aux_enum;
     uint32_t data_count;
     uint32_t data_bits[4]; /* raw IEEE-754 float bits */
     uint32_t accuracy;
@@ -341,6 +344,10 @@ static inline int qsh_pb_parse_client_event(const uint8_t *pb, size_t pb_len, Qs
             }
             if (rc != QSHPB_END) return -1;
             out->last_msg_id = msg_id;
+            if(msg_id==1031u && pay && plen) {
+                out->prox1031_len=(uint32_t)plen;
+                for(size_t k=0;k<plen && k<sizeof out->prox1031;k++) out->prox1031[k]=pay[k];
+            }
             if (out->ev_count < 8u) {
                 out->ev_msg_ids[out->ev_count] = msg_id;
                 out->ev_plens[out->ev_count] = (uint32_t)plen;
@@ -395,13 +402,18 @@ static inline int qsh_pb_parse_client_event(const uint8_t *pb, size_t pb_len, Qs
                 if (rc != QSHPB_END) return -1;
             } else if (msg_id == QSH_MSGID_STD_SENSOR_EVENT && pay && plen > 0u) {
                 /* Do not concatenate XYZ from different timestamps in a batch. */
-                out->data_count=0;
+                out->aux_enum_valid=0; out->accuracy=0; out->data_count=0;
                 out->has_sensor_data=0;
                 qshpb_reader dr;
                 qshpb_reader_init(&dr, pay, plen);
                 uint32_t df = 0, dw = 0;
                 while ((rc = qshpb_next_field(&dr, &df, &dw)) == QSHPB_OK) {
-                    if (df == 1u && dw == QSHPB_WT_LEN) {
+                    if (df == 1u && dw == QSHPB_WT_VARINT) {
+                        uint64_t value=0;
+                        if(qshpb_get_uint64(&dr,dw,&value)!=QSHPB_OK || value>0xffffffffu) return -1;
+                        out->aux_enum_valid=1;
+                        out->aux_enum=(uint32_t)value;
+                    } else if (df == 1u && dw == QSHPB_WT_LEN) {
                         const uint8_t *fp = NULL;
                         size_t flen = 0;
                         if (qshpb_get_bytes(&dr, dw, &fp, &flen) != QSHPB_OK) return -1;
