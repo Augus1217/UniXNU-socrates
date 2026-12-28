@@ -1,4 +1,10 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <notify.h>
+static BOOL socLiftPreference(void){
+    CFPropertyListRef raw=CFPreferencesCopyAppValue(CFSTR("SBSupportLiftToWake"),CFSTR("com.apple.springboard"));
+    id value=CFBridgingRelease(raw);
+    return [value isKindOfClass:NSNumber.class]?[value boolValue]:YES;
+}
 static uint32_t socLiftRead(mach_port_t port) {
     NSData *data=port?CFBridgingRelease(IORegistryEntryCreateCFProperty(port,CFSTR("SocLift"),NULL,0)):nil;
     uint32_t t=0;
@@ -15,14 +21,7 @@ static void socLiftPoll(mach_port_t port) {
         @try {
             if(socRotationNow()-stamp>1450u)return;
             id lock=getObj(objc_getClass("SBLockScreenManager"),"sharedInstanceForMainDisplay");
-            id manager=getObj(lock,"_liftToWakeManager");
-            id controller=getObj(manager,"_liftToWakeController");
-            id defaults=getObj(controller,"_idleTimerDefaults");
-            BOOL enabled=socBoolQuery(defaults,"supportLiftToWake",
-                [[NSUserDefaults standardUserDefaults] objectForKey:@"SBSupportLiftToWake"] ?
-                [[NSUserDefaults standardUserDefaults] boolForKey:@"SBSupportLiftToWake"] : YES);
-            NSLog(@"[SocLift] defaults=%d enabled=%d",defaults!=nil,enabled);
-            if(!enabled)return;
+            if(!socLiftPreference())return;
             id center=getObj(objc_getClass("TUCallCenter"),"sharedInstance");
             BOOL on=socBoolQuery(lock,"isScreenOn",YES);
             BOOL call=getObj(center,"frontmostCall")!=nil;
@@ -67,11 +66,7 @@ static void socLiftObserve(dispatch_queue_t queue){
 }
 static void socLiftSync(void){
     @try {
-        id lock=getObj(objc_getClass("SBLockScreenManager"),"sharedInstanceForMainDisplay");
-        id defaults=getObj(getObj(getObj(lock,"_liftToWakeManager"),"_liftToWakeController"),"_idleTimerDefaults");
-        id stored=[[NSUserDefaults standardUserDefaults] objectForKey:@"SBSupportLiftToWake"];
-        if(!defaults && !stored)return;
-        BOOL enabled=socBoolQuery(defaults,"supportLiftToWake",stored?[stored boolValue]:YES);
+        BOOL enabled=socLiftPreference();
         static int last=-1;
         if(last==enabled)return;
         CFMutableDictionaryRef m=IOServiceMatching("AppleARMBacklight");
@@ -83,4 +78,17 @@ static void socLiftSync(void){
         NSLog(@"[SocLift] preference=%d sync=%x",enabled,rc);
         if(!rc)last=enabled;
     } @catch(NSException *ex){NSLog(@"[SocLift] sync %@",ex.name);}
+}
+
+static void socLiftSubscribe(void){
+    static int token;
+    uint32_t status=notify_register_dispatch("org.unixnu.socrates.lift-changed",&token,dispatch_get_main_queue(),^(__unused int t){
+        for(int ms=100;ms<=500;ms+=400){
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW,ms*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+                CFPreferencesAppSynchronize(CFSTR("com.apple.springboard"));
+                socLiftSync();
+            });
+        }
+    });
+    NSLog(@"[SocLift] preference notification=%u",status);
 }

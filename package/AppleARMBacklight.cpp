@@ -380,7 +380,7 @@ class ShengBacklight : public IOService {
         // on macOS WindowServer/corebrightnessd drive AppleARMBacklight instead of backboardd. The grant
         // (patches/xnu/zzwb-native-sandbox-grant-set-properties.patch) lets these processes set its properties, which setProperties checks itself.
         if (control == 1 && impersonate()) {
-            setProperty("NativeSandboxGrantProcess", "backboardd,WindowServer,corebrightnessd,Preferences");
+            setProperty("NativeSandboxGrantProcess", "backboardd,WindowServer,corebrightnessd,Preferences,SpringBoard");
             setProperty("backlight-control", true);
             // macOS BrightnessControl (BCAppleBacklightBrtControl setNits:error:) refuses direct AppleARMBacklight
             // writes unless dfr-brightness-control or force-brightness-control is present as a 1-byte non-zero OSData.
@@ -441,6 +441,8 @@ public:
             soc_lift_enable(v->unsigned32BitValue());
             return kIOReturnSuccess;
         }
+        // SpringBoard may only change the single, validated lift preference above.
+        if(!strcmp(name,"SpringBoard"))return kIOReturnNotPermitted;
         const bool prefs=!strcmp(name,"Preferences");
         if(prefs || dictionary->getObject("SocAutoBrightness") || dictionary->getObject("SocManualSlider") || dictionary->getObject("SocAlsMatch")) {
             if(dictionary->getCount()!=1 || (!prefs && strcmp(name,"backboardd")) ||

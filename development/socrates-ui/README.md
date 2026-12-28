@@ -66,10 +66,22 @@ sh development/socrates-ui/check-ui.sh addons/NativeAdrenoMetal.bundle light/lib
 
 在仓库根目录执行 `python3 scripts/check-qsh-als-host.py` 运行传感器和界面判定测试。
 
-## 抬起唤醒（E16JO）
+## 抬起唤醒（E16JO、E16JQ-L10n）
 
 熄屏后，SSC 确认 pickup 订阅成功时，驱动停止连续请求加速度数据。匹配实机采集的 1024 事件后，驱动开启 1.4 秒采样窗口。手机抬高约 30° 并稳定 80 毫秒后，SpringBoard 请求点亮锁屏。通话、顶部遮挡和过期事件不会直接触发亮屏。未收到成功应答时沿用加速度识别。
 
 在 E16JO 测试镜像上，三次拿起都通过了姿态判断，静置时熄屏采样计数保持不变。可用 SocPickupTrace 核对订阅应答，用 SocLiftDiag 核对采样计数，用 SocPickupLog 对照最近 32 条事件和软件识别时间。设备日志和校准数据留在本机。
 
-SpringBoard 读取系统开关，但向驱动同步时返回 0xe00002e2。关闭开关后不能保证底层停止采样。待机功耗和仓库整合版本的实机表现尚未验证。
+E16JQ-L10n 在「显示与亮度 → 自动锁定」下方显示系统原有的「抬起唤醒」。本机使用 SSC 识别抬起动作，设置资源只移除该行对 PSRaiseToWakeCapability 的要求，并添加偏好变更通知。SpringBoard 读取 SBSupportLiftToWake 并同步给驱动。驱动仅接受来自 SpringBoard 可执行文件的单个 SocLiftEnabled 数值（0 或 1）。
+
+从设备仓库根目录执行以下命令。SYSTEM 指向本机只读挂载的 24A446 系统卷根目录。ADDON 指向已包含新版 SocratesUI 的附加包。输出目录需为空闲的新路径。
+
+```sh
+stage=$(mktemp -d)
+python3 development/socrates-ui/stage-display.py "$SYSTEM" "$stage/dbs"
+python3 "$UNIXNU_ROOT/scripts/addon-add-dir.py" "$ADDON" "$stage/localized.gpuaddon" light/dbs "$stage/dbs"
+```
+
+将生成的 localized.gpuaddon 用作 kernel.macho.gpuaddon。启用 backlight=1 并应用设备补丁系列中的 socrates-backlight-overlay-mount.patch。生成器保留 9 份本地化表，用标记文件使附加包保留 56 个空语言目录。仅打包 Display.plist 时实机出现整页英文。生成资源只在本机使用，不提交到仓库。
+
+E16JQ-L10n 实机确认开关可见、中文显示恢复。关闭后可通过 SocPickup 检查熄屏订阅是否停止。重启后的状态、待机功耗和仓库整合版尚未实测。

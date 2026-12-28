@@ -65,6 +65,7 @@ static void socRotationStart(void) {
     static dispatch_source_t timer;
     if(timer)return;
     dispatch_queue_t q=dispatch_queue_create("org.unixnu.socrates.rotation",DISPATCH_QUEUE_SERIAL);
+    socLiftSubscribe();
     dispatch_async(q,^{socLiftObserve(q);});
     for(int i=2;i<=32;i*=4)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)i*NSEC_PER_SEC),dispatch_get_main_queue(),^{socLiftSync();dispatch_async(q,^{socLiftObserve(q);});});
     [[NSNotificationCenter defaultCenter] addObserverForName:NSUserDefaultsDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *n){socLiftSync();}];
@@ -106,5 +107,5 @@ static void socRotationStart(void) {
         }
     });
     dispatch_resume(timer);
-    NSLog(@"[SocRotate] E16JO start");
+    NSLog(@"[SocRotate] E16JQ start");
 }

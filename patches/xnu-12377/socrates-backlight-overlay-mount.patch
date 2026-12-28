@@ -4,16 +4,24 @@ Subject: [PATCH] socrates: mount /private/var/ngpu/light overlays when backlight
 Mounts /private/var/ngpu/light/lib over /usr/lib (providing UniXNUBacklight.dylib)
 and /private/var/ngpu/light/libexec over /usr/libexec (providing patched backboardd)
 when boot-arg backlight=1 is set on iOS 27.0.1 (16 KiB).
+Also mount the optional localized Raise to Wake settings overlay.
 
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8995,6 +8995,23 @@
+@@ -8997,5 +8997,29 @@
  				printf("[ios-auth-compat] bin mount stage=%d status=%d\n", auth_bin_stage, auth_bin_status);
  			}
  		}
 +		uint32_t enable_light = 0;
 +		PE_parse_boot_argn("backlight", &enable_light, sizeof(enable_light));
 +		if (enable_light == 1) {
++			static const char dbs_src[] = "/private/var/ngpu/light/dbs";
++			static const char dbs_pt[] = "/System/Library/PrivateFrameworks/Settings/DisplayAndBrightnessSettings.framework";
++			static volatile int dbs_stage, dbs_status;
++			native_gpu_addon_mount(p, scratch, 0x600, dbs_src, sizeof(dbs_src), dbs_pt, sizeof(dbs_pt),
++			    "/System/Library/PrivateFrameworks/Settings/DisplayAndBrightnessSettings.framework/Info.plist",
++			    "/System/Library/PrivateFrameworks/Settings/DisplayAndBrightnessSettings.framework/Display.plist", &dbs_stage, &dbs_status);
++			printf("[soc-lift] display=%d/%d\n", dbs_stage, dbs_status);
 +			static const char light_lib_src[] = "/private/var/ngpu/light/lib", light_lib_pt[] = "/usr/lib";
 +			static const char light_bin_src[] = "/private/var/ngpu/light/libexec", light_bin_pt[] = "/usr/libexec";
 +			static volatile int light_lib_stage, light_lib_status, light_bin_stage, light_bin_status;
@@ -30,4 +38,3 @@ when boot-arg backlight=1 is set on iOS 27.0.1 (16 KiB).
 +		}
  	}
  #endif
- 	return 0;
