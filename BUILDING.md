@@ -29,6 +29,14 @@ python3 -B scripts/extract-files.py --check
 
 预检在临时目录核对通用脚本、SoC 版本、移植记录、设备树、启动参数和 `release --check` 计划。未设置 `UNIXNU_UEFI` 时跳过 ABL DTB 校验。预检不下载依赖、不编译内核、不接触手机。手动 [package 工作流](.github/workflows/package.yml) 需要预置以上依赖并带有 `socrates` 标签的 macOS 自托管 runner，仅做预检，不上传产物。
 
+提交后、推送前，在待发布的分支上执行与 GitHub 文档工作流相同的差异检查。先确认 `origin/main` 指向推送前的远端提交，并使用上游 UniXNU 的最新检查脚本。
+
+```sh
+python3 "$UNIXNU_ROOT/scripts/porting-record.py" check --device . --base origin/main
+```
+
+检查比较基准提交与 `HEAD`。每个变更的源码或配置文件都要出现在 `porting.toml` 的 `paths` 中。共享文件对应多个区域时，逐一更新各区域的 `findings` 或 `evidence`。
+
 ## 环境光和自动亮度
 
 本节适用于 Redmi K60 Pro（socrates），iOS 27.0.1（24A446），arm64e，16 KiB 页。环境光路径基于 UniXNU-sheng 的 `7ef60815836d540da312697b89712956094d2a77`，板级适配对应 E16IR。仅验证过 OS3.0.304.0.WMKCNXM 的原厂配置、MTP 及第 14 版传感器注册表。
