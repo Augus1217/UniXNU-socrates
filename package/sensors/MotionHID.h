@@ -32,3 +32,39 @@ static inline void motionDescriptor(unsigned i,uint8_t (&b)[34]){
     static_assert(sizeof(d)==sizeof(b),"sensor descriptor size");
     __builtin_memcpy(b,d,sizeof(d));
 }
+
+// Learn all 3 stationary gyro zero-rate biases while flat and motionless for >= 3.5 s.
+struct TiltZeroKS {
+    int32_t bias[3],start[3],rate[3];
+    int64_t sum[3];
+    uint32_t since,last,n;
+    bool update(uint32_t now,const int32_t *a,const int32_t *g){
+        if(now-last>180)n=0;
+        if(n && now-last<40)return false;
+        last=now;
+        if(a[2]<-1025||a[2]>-975||a[0]<-75||a[0]>75||a[1]<-75||a[1]>75){
+            n=0;return false;
+        }
+        for(int j=0;j<3;j++){
+            int64_t da=(int64_t)a[j]-start[j],dg=(int64_t)g[j]-rate[j];
+            if(g[j]<-3500||g[j]>3500||(n&&(da>14||da< -14||dg>650||dg< -650))){
+                n=0;return false;
+            }
+        }
+        if(!n){
+            since=now;sum[0]=sum[1]=sum[2]=0;
+            for(int j=0;j<3;j++){start[j]=a[j];rate[j]=g[j];}
+        }
+        for(int j=0;j<3;j++)sum[j]+=g[j];
+        n++;
+        if(now-since<3500||n<24)return false;
+        for(int j=0;j<3;j++)bias[j]=(int32_t)(sum[j]/n);
+        n=0;return true;
+    }
+    void apply(int32_t *g) const {
+        for(int j=0;j<3;j++){
+            int64_t v=(int64_t)g[j]-bias[j];
+            if(v>=-2147483647LL&&v<=2147483647LL)g[j]=(int32_t)v;
+        }
+    }
+};

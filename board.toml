@@ -114,6 +114,8 @@ text_fixups = [
   "dyld_shared_cache_arm64e.11,6090,0000,7300",
   # Enter the bundle check at session start, then replay the displaced load.
   "dyld_shared_cache_arm64e.11,22224,e80a463988000037e806069129208052,838fff1788000037e806069129208052",
+  # Keep 9-axis MEKF magnetic updates from corrupting gyro_bias.z (kernel TiltZeroKS zeroes Z).
+  "dyld_shared_cache_arm64e.11,179d34,69008052,49008052",
 ]
 volume = "SOCRATESESP"
 size_mib = 176

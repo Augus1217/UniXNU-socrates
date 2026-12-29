@@ -552,8 +552,8 @@ static void pickup_ack(uint16_t txn,uint16_t result,uint16_t error) {
 extern volatile int32_t soc_sns_aux[5][6];
 extern void soc_aux_step(void);
 extern int soc_aux_read(unsigned,uint32_t*);
-static unsigned delivered[2];
-void soc_motion_ready(unsigned i){CHECK(i<2);delivered[i]++;}
+static unsigned delivered[3];
+void soc_motion_ready(unsigned i){CHECK(i<3);delivered[i]++;}
 static int hasRate(float hz){
     uint32_t word=f32_bits(hz);
     for(unsigned i=44;i+4<=gLastTxLen;i++)if(!memcmp(gLastTx+i,&word,4))return 1;
@@ -768,10 +768,10 @@ static void motion_test(void){
     const QshSuid mag={31,32};
     n=build_suid_event_pb(pb,sizeof pb,"mag",mag);
     feed_ind_pb(5,19,pb,n);
-    CHECK(decode_last_tx_msgid()==QSH_MSGID_STD_SENSOR_CFG && hasRate(10));
+    CHECK(decode_last_tx_msgid()==QSH_MSGID_STD_SENSOR_CFG && hasRate(50));
     n=vector_event(pb,sizeof pb,mag,f32_bits(38.0f),0);
     feed_ind_pb(5,19,pb,n);
-    CHECK(soc_aux_read(2,frame)==1 && frame[3]==f32_bits(38.0f) && delivered[1]==2);
+    CHECK(soc_aux_read(2,frame)==1 && frame[3]==f32_bits(38.0f) && delivered[1]==2 && delivered[2]==1);
 }
 
 int main(void)

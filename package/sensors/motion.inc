@@ -93,9 +93,9 @@ void soc_aux_step(void) {
             tries[i]++;
         } else if(!on) n=qsh_pb_encode_client_disable(msg,sizeof msg,id);
         else if(i>=Prox) n=qsh_pb_encode_on_change_enable(msg,sizeof msg,id);
-        // SSC expects binary32 rates. Use 200 Hz gyro, 100 Hz lit accel and 10 Hz otherwise.
+        // SSC expects binary32 rates. Use 200 Hz gyro, 100 Hz lit accel, 50 Hz lit mag and 10 Hz otherwise.
         else n=qsh_pb_encode_sensor_cfg_ex(msg,sizeof msg,id,
-                            i==Gyro ? 0x43480000u : (i==Accel && !off) ? 0x42c80000u : 0x41200000u,
+                            i==Gyro ? 0x43480000u : (i==Accel && !off) ? 0x42c80000u : (i==Mag && !off) ? 0x42480000u : 0x41200000u,
                             QSH_CLIENT_PROC_SSC,QSH_DELIVERY_NO_WAKEUP);
         if(!n || send_pb(msg,n)!=0) {
             retry_at[i]=now_ms()+1000; pending=1;
@@ -189,7 +189,7 @@ static int aux_receive(const QshEventParsed *ev) {
         v[1]=v[1]==0x7fffffff?1:v[1]+1;
         v[0]=4;
         aux_publish(i,fmt);
-        if(i<=Gyro && __atomic_load_n(&gAls.display_active,__ATOMIC_ACQUIRE))
+        if(i<=Mag && __atomic_load_n(&gAls.display_active,__ATOMIC_ACQUIRE))
             soc_motion_ready(i);
         if(i==Prox) {
             farReady=fmt==4 && xyz[0]==0;

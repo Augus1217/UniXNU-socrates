@@ -1,6 +1,6 @@
 --- a/NativeHidInput.cpp
 +++ b/NativeHidInput.cpp
-@@ -255,6 +255,23 @@
+@@ -262,6 +262,23 @@
  #endif
  #endif
  }  // namespace edge
@@ -8,12 +8,12 @@
 +#include <IOKit/IOLocks.h>
 +// One process-lifetime registry. Never hold the lock across HID submission.
 +static IOLock *motionLock;
-+static IOTimerEventSource *motionTimers[2];
-+static bool motionQueued[2];
++static IOTimerEventSource *motionTimers[3];
++static bool motionQueued[3];
 +extern "C" void soc_motion_ready(unsigned);
 +extern "C" void soc_motion_ready(unsigned i){
 +    IOLock *lock=__atomic_load_n(&motionLock,__ATOMIC_ACQUIRE);
-+    if(!lock || i>=2)return;
++    if(!lock || i>=3)return;
 +    IOLockLock(lock);
 +    if(motionTimers[i] && !motionQueued[i])
 +        motionQueued[i]=motionTimers[i]->setTimeoutMS(0)==kIOReturnSuccess;
@@ -24,17 +24,18 @@
  class NativeHidInput : public IOHIDDevice {
      OSDeclareDefaultStructors(NativeHidInput)
      IOWorkLoop *inputLoop=nullptr;
-@@ -286,6 +303,55 @@
- #else
+@@ -294,6 +311,64 @@
          return handleReport(report,0,0);
  #endif
-+    }
+     }
 +    // Dedicated sensor instances never install touch or button callbacks.
++    TiltZeroKS tiltKS{};
 +    unsigned sensor=0;
 +    uint32_t sensorSeq=0;
 +    void sensorTick(IOTimerEventSource *source) {
++        (void)source;
 +        unsigned i=sensor-1;
-+        if(i<2){
++        if(i<3){
 +            IOLockLock(motionLock);
 +            motionQueued[i]=false;
 +            IOLockUnlock(motionLock);
@@ -42,15 +43,22 @@
 +        auto *stats=soc_motion_stats[i];
 +        uint32_t f[7]={};
 +        int ready=soc_aux_read(i,f);
-+        if(ready<=0 || f[2]!=1 || !f[0]){
-+            if(i==2)source->setTimeoutMS(ready==0?250:20);
-+            return;
-+        }
++        if(ready<=0 || f[2]!=1 || !f[0]) return;
 +        if(f[0]!=sensorSeq){
 +            sensorSeq=f[0];
 +            int32_t data[3]={};
 +            for(unsigned j=0;j<3;j++){
-+                if(!motionScale(i,f[j+3],data+j)){stats[4]=stats[4]+1u;if(i==2)source->setTimeoutMS(20);return;}
++                if(!motionScale(i,f[j+3],data+j)){stats[4]=stats[4]+1u;return;}
++            }
++            if(i==1){
++                uint32_t af[7]={};int32_t a[3]={};
++                bool ok=soc_aux_read(0,af)>0 && af[0] && af[2]==1 &&
++                    ((f[1]-af[1])<60u || (af[1]-f[1])<60u);
++                for(unsigned j=0;ok&&j<3;j++)ok=motionScale(0,af[j+3],a+j);
++                if(!ok)tiltKS.n=0;
++                else if(tiltKS.update(f[1],a,data))
++                    setProperty("SocTiltZeroKS",(void*)tiltKS.bias,sizeof tiltKS.bias);
++                tiltKS.apply(data);
 +            }
 +            IOBufferMemoryDescriptor *b=IOBufferMemoryDescriptor::withBytes(data,sizeof data,kIODirectionNone);
 +            IOReturn rc=b?submitReport(b):kIOReturnNoMemory;
@@ -59,7 +67,6 @@
 +            if(rc==kIOReturnSuccess)stats[3]=stats[3]+1u;else stats[4]=stats[4]+1u;
 +            if(stats[3]==1 || !(stats[3]%25))stats[5]=hasEventDriver(this,4)?1:0;
 +        }
-+        if(i==2)source->setTimeoutMS(20);
 +    }
 +    static void launchSensors(IOService *parent){
 +        static unsigned launched;
@@ -77,10 +84,12 @@
 +            if(!s->start(parent)){s->detach(parent);s->release();continue;}
 +            stats[0]=3;
 +        }
-     }
++    }
++
      uint32_t lastSeq=0;
      // Atomic mirror of whether any prevIds[] slot is currently active, checked lock-free in touchNotify.
-@@ -422,6 +488,8 @@
+     volatile uint32_t hasActiveSlots=0;
+@@ -429,6 +504,8 @@
      }
      static void tick(OSObject *owner,IOTimerEventSource *source) {
          NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);if(!self)return;
@@ -89,7 +98,7 @@
          if(self->touchRetry)self->touchSend();
          if(self->touchOnly) {
              if(self->touchRetry)source->setTimeoutMS(1000);
-@@ -450,6 +518,7 @@
+@@ -457,6 +534,7 @@
      void setPowerKeyOnly() {powerKeyOnly=true;}
      IOWorkLoop *getWorkLoop() const override {return inputLoop;}
      OSString *newTransportString() const override {
@@ -97,7 +106,7 @@
          if (powerKeyOnly) return OSString::withCString("SPMI");
  #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
          if (touchOnly) return OSString::withCString("Virtual");
-@@ -457,11 +526,17 @@
+@@ -464,11 +542,17 @@
          return OSString::withCString(touchOnly?"SPI":"Virtual");
      }
      OSString *newProductString() const override {
@@ -115,7 +124,7 @@
          if (powerKeyOnly) {
              *out = IOBufferMemoryDescriptor::withBytes(powerKeyDescriptor,sizeof powerKeyDescriptor,kIODirectionNone);
              return *out ? kIOReturnSuccess : kIOReturnNoMemory;
-@@ -512,6 +587,24 @@
+@@ -519,6 +603,24 @@
          // Request the normal generic HID event personality for this owned
          // keyboard. This is a matching property, not a client entitlement.
          if(!setProperty("HIDDefaultBehavior",true))return false;
@@ -123,29 +132,29 @@
 +            if(!setProperty("Built-In",true)||
 +               !setProperty("PrimaryUsagePage",0x20ull,32)||
 +               !setProperty("PrimaryUsage",(unsigned long long)usageMotion[sensor-1],32)||
-+               !setProperty("ReportInterval",20000ull,32))return false;
++               !setProperty("ReportInterval",sensor<=2?10000ull:20000ull,32))return false;
 +            if(!IOHIDDevice::start(provider))return false;
 +            timer=IOTimerEventSource::timerEventSource(this,tick);
 +            if(!timer||inputLoop->addEventSource(timer)!=kIOReturnSuccess){
 +                OSSafeReleaseNULL(timer);IOHIDDevice::stop(provider);return false;
 +            }
-+            if(sensor<=2){
++            if(sensor<=3){
 +                IOLockLock(motionLock);
 +                motionTimers[sensor-1]=timer;
 +                motionQueued[sensor-1]=false;
 +                IOLockUnlock(motionLock);
-+            } else timer->setTimeoutMS(250);
++            }
 +            return true;
 +        }
          if (powerKeyOnly) {
              // Dedicated Consumer Control (0x0C/0x01) service matching in-kernel
              // IOHIDEventDriver (IOProbeScore = 50000) so physical Power/Volume
-@@ -565,6 +658,15 @@
+@@ -572,6 +674,15 @@
          return true;
      }
      void stop(IOService *provider) override {
 +        if(sensor){
-+            if(sensor<=2){
++            if(sensor<=3){
 +                IOLockLock(motionLock);
 +                motionTimers[sensor-1]=nullptr;
 +                IOLockUnlock(motionLock);

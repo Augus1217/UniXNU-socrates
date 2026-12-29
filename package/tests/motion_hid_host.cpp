@@ -25,4 +25,20 @@ int main() {
         for (uint32_t bits : {0x7f800000u, 0x7fc00000u, 0xff7fffffu})
             assert(!motionScale(i, bits, &report));
     }
+    TiltZeroKS tz{};
+    int32_t flat_a[3] = {5, -10, -1000};
+    int32_t flat_g[3] = {1200, -150, 45};
+    bool learned = false;
+    for (uint32_t t = 0; t <= 4000; t += 100)
+        if (tz.update(t, flat_a, flat_g)) learned = true;
+    assert(learned && tz.bias[0] == 1200 && tz.bias[1] == -150 && tz.bias[2] == 45);
+    int32_t corr[3] = {1200, -150, 45};
+    tz.apply(corr);
+    assert(corr[0] == 0 && corr[1] == 0 && corr[2] == 0);
+    // Tilted samples must never update bias
+    int32_t tilted_a[3] = {500, 0, -866};
+    int32_t other_g[3] = {10, 20, 30};
+    for (uint32_t t = 5000; t <= 9000; t += 100)
+        assert(!tz.update(t, tilted_a, other_g));
+    assert(tz.bias[2] == 45);
 }
