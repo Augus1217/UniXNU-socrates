@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build with a patched copy of the pinned Socrates ShengUfs component."""
+"""Stage the Socrates UFS and motion HID patches without editing submodules."""
 
 import argparse
 import errno
@@ -14,13 +14,14 @@ import tempfile
 import tomllib
 
 BASE_REVISION = "d9cdb02ce0f9a601224612cbbc791dc71c101801"
+HID_REVISION = "57ad33add7ec79c129c0c657307e009c2f09ff3a"
 BUILDERS = {
     "storage": "build-sheng-source-storage.py",
     "source-drivers": "build-sheng-source-drivers.py",
 }
 
 
-def prepare(tree, device):
+def prepare(tree, device, *, motion=False):
     upstream = device / "drivers/ShengUfs"
     if not (upstream / "NativeUfs.cpp").is_file():
         raise SystemExit("Initialize the device's drivers/ShengUfs submodule first.")
@@ -39,6 +40,18 @@ def prepare(tree, device):
     cache.mkdir(parents=True, exist_ok=True)
     device_id = hashlib.sha256(os.fsencode(device)).hexdigest()[:12]
     staged = cache / f"{revision[:12]}-{digest}-{device_id}"
+    if motion:
+        hid = device / "drivers/ShengHidInput"
+        if not (hid / "NativeHidInput.cpp").is_file():
+            raise SystemExit("Initialize the device's drivers/ShengHidInput submodule first.")
+        pin = subprocess.check_output(["git", "-C", hid, "rev-parse", "HEAD"], text=True).strip()
+        if pin != HID_REVISION:
+            raise SystemExit(f"ShengHidInput is at {pin}, expected {HID_REVISION}.")
+        # Include the optional notification-edge patch already applied to the device checkout.
+        hid_source = (hid / "NativeHidInput.cpp").read_bytes()
+        hid_patch = (device / "patches/ShengHidInput/socrates.patch").read_bytes()
+        hid_digest = hashlib.sha256(hid_source + hid_patch).hexdigest()
+        staged = staged.with_name(f"{staged.name}-hid-{hid_digest}")
     if not staged.is_dir():
         with tempfile.TemporaryDirectory(prefix="stage-", dir=cache) as work:
             overlay = Path(work) / "device"
@@ -53,8 +66,18 @@ def prepare(tree, device):
             subprocess.run(
                 ["git", "apply", "--whitespace=nowarn", "-"], input=patch, cwd=source, env=git_env, check=True
             )
-            for name in ("ShengHidInput", "ShengNovatekTouch"):
-                (overlay / "drivers" / name).symlink_to(device / "drivers" / name, target_is_directory=True)
+            drivers = overlay / "drivers"
+            hid_target = drivers / "ShengHidInput"
+            if motion:
+                hid_target.mkdir()
+                (hid_target / "NativeHidInput.cpp").write_bytes(hid_source)
+                subprocess.run(
+                    ["git", "apply", "--whitespace=error", "-"], input=hid_patch,
+                    cwd=hid_target, env=git_env, check=True
+                )
+            else:
+                hid_target.symlink_to(device / "drivers/ShengHidInput", target_is_directory=True)
+            (drivers / "ShengNovatekTouch").symlink_to(device / "drivers/ShengNovatekTouch", target_is_directory=True)
             for name in ("package", ".cache"):
                 (overlay / name).symlink_to(device / name, target_is_directory=True)
             try:
@@ -76,7 +99,7 @@ def main():
     if args.device is None:
         parser.error("Set UNIXNU_DEVICE or pass --device.")
     tree, device = args.tree.resolve(), args.device.resolve()
-    staged = prepare(tree, device)
+    staged = prepare(tree, device, motion=args.step == "source-drivers")
     if args.step == "stage":
         return
     command = [sys.executable, tree / "scripts" / BUILDERS[args.step], "--tree", tree, "--device", staged]

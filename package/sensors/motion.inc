@@ -8,6 +8,8 @@ static uint64_t retry_at[NumAux];
 static unsigned tries[NumAux];
 static uint32_t epoch[NumAux],sample[NumAux][7];
 static uint32_t aux_pending;
+extern void soc_motion_ready(unsigned);
+static unsigned accelFast;
 extern void soc_aux_wake(void);
 void soc_aux_step(void);
 int soc_aux_read(unsigned i,uint32_t *out);
@@ -79,7 +81,7 @@ void soc_aux_step(void) {
         const unsigned on=aux_wanted(i) && !(i==Accel && off && pickupAck && !burstUntil);
         int running=v[0]==3 || v[0]==4;
         int lookup=v[0]<=1;
-        if(v[0]==-3 || (!on && !running) || (on && running)) continue;
+        if(v[0]==-3 || (!on && !running) || (on && running && (i!=Accel || accelFast==!off))) continue;
         if(lookup && tries[i]>=4) continue;
         if(retry_at[i] && now_ms()<retry_at[i]) {pending=1;continue;}
         QshSuid id=aux_suid[i];
@@ -91,7 +93,9 @@ void soc_aux_step(void) {
             tries[i]++;
         } else if(!on) n=qsh_pb_encode_client_disable(msg,sizeof msg,id);
         else if(i>=Prox) n=qsh_pb_encode_on_change_enable(msg,sizeof msg,id);
-        else n=qsh_pb_encode_sensor_cfg_ex(msg,sizeof msg,id,0x41200000u,
+        // SSC expects binary32 rates. Use 200 Hz gyro, 100 Hz lit accel and 10 Hz otherwise.
+        else n=qsh_pb_encode_sensor_cfg_ex(msg,sizeof msg,id,
+                            i==Gyro ? 0x43480000u : (i==Accel && !off) ? 0x42c80000u : 0x41200000u,
                             QSH_CLIENT_PROC_SSC,QSH_DELIVERY_NO_WAKEUP);
         if(!n || send_pb(msg,n)!=0) {
             retry_at[i]=now_ms()+1000; pending=1;
@@ -100,6 +104,10 @@ void soc_aux_step(void) {
         }
         if(lookup) {v[0]=1;retry_at[i]=now_ms()+3000;pending=1;continue;}
         retry_at[i]=0;
+        if(i==Accel){
+            accelFast=on && !off;
+            if(on && running)continue; /* preserve sequence across rate changes */
+        }
         v[0]=on?3:5;
         soc_aux_diag[i][on?0:1]++;
         aux_publish(i,0);
@@ -181,6 +189,8 @@ static int aux_receive(const QshEventParsed *ev) {
         v[1]=v[1]==0x7fffffff?1:v[1]+1;
         v[0]=4;
         aux_publish(i,fmt);
+        if(i<=Gyro && __atomic_load_n(&gAls.display_active,__ATOMIC_ACQUIRE))
+            soc_motion_ready(i);
         if(i==Prox) {
             farReady=fmt==4 && xyz[0]==0;
             if(!farReady) {if(burstUntil){endBurst();soc_aux_wake();}__atomic_store_n(&liftStamp,0u,__ATOMIC_RELEASE);}

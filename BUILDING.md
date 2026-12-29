@@ -61,6 +61,16 @@ python3 "$UNIXNU_ROOT/scripts/porting-record.py" check --device . --base origin/
 
 实机复测时，在「辅助功能 → 显示与文字大小」关闭再打开自动亮度，查看两处滑块是否同步、最低和最高亮度能否来回调整。手动拖动后至少保持 30 秒，随后需环境光持续跨过阈值才会接管。另测锁屏唤醒、满亮度重启及冷启动首次打开电话、短信和 Safari 时是否瞬间变亮。首次打开应用的闪亮现象仍待确认。
 
+## 运动传感器
+
+沿用上节的本机注册表。目标为 Socrates、D94AP 24A446、arm64e、16 KiB。E16KC 的传感器代码来自 E16KB，工作区 UniXNU 基线为 `6a8a3639b16b2bae452034e3701b03d8d9a4b111`。设备仓库的 SM8550 固定版本为 `507be685956d29a7e0f256f44547b732618c5375`。
+
+- 初始化 `drivers/ShengHidInput` 到 `57ad33add7ec79c129c0c657307e009c2f09ff3a`。构建的 `source-drivers` 步骤复制当前子模块的 `NativeHidInput.cpp`，在副本应用[运动传感器补丁](patches/ShengHidInput/socrates.patch)。原文件可预先应用可选的通知中心边缘手势补丁。无需另外手动应用运动传感器补丁。
+- `board.toml` 的五项 `text_fixups` 为这版固件选择 CoreMotion 设备配置 34、三种标准 HID 用法和软件姿态融合路径。更换固件须重新核对偏移和原始字节。`scripts/check-socrates-config.py` 对照 E16KC 检查生成的设备树。
+- 运行 `python3 -B scripts/check-qsh-als-host.py` 检查采样请求、熄屏与唤醒切换、HID 量纲与方向。亮屏时加速度计、陀螺仪和磁力计分别请求 100、200、10 Hz。加速度与角速度在新样本到达时通知 HID，多个待处理事件合并为最新样本。实际回调频率取决于传感器和系统。
+
+实机验证时，先检查四路回调计数能持续增长，再平放、竖握、横握，核对重力方向和俯仰、横滚角。单独冷启动系统指南针，记录校准提示、首次有效航向和转动响应。E16KC 曾在重新打开并移动手机后显示航向，尚未解决冷启动引导和跨重启校准。本次不包含实验性校准缓存或定位服务修改。
+
 ## 触感反馈
 
 在上面的环境中初始化 UniXNU 的 `drivers/NativeIOA2Audio` 后，运行两项主机测试。第二项会编译该驱动的 C 核心，并用模拟寄存器和定时器测试板级代码。

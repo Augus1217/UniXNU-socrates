@@ -49,6 +49,7 @@ Window gDsi, gDisp;
 extern "C" {
 extern volatile int32_t native_als_stats[16],native_qrtr_stats[16],native_fastrpc_stats[16],native_tftp_stats[8];
 extern volatile int32_t soc_sns_aux[5][6];
+extern volatile uint32_t soc_motion_stats[3][6];
 int soc_aux_read(unsigned,uint32_t *);
 void soc_aux_retry(void);
 void soc_lift_enable(unsigned);
@@ -217,6 +218,10 @@ class ShengBacklight : public IOService {
         if(!off) self->refreshAlsService();
         self->publishAux(off,1,3);
         self->publishAux(off,4,5);
+        uint32_t motion[18];
+        for(unsigned i=0;i<3;i++)for(unsigned j=0;j<6;j++)
+            motion[i*6+j]=__atomic_load_n(&soc_motion_stats[i][j],__ATOMIC_RELAXED);
+        self->setProperty("SocMotionHIDJU",(void*)motion,sizeof motion);
         if (!off) {
             unsigned record[128]={};
             for(unsigned i=0;i<16;i++) {

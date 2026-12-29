@@ -46,12 +46,16 @@ void sheng_backlight_set_als(int32_t nits_16_16)
     gLastBlNits = nits_16_16;
 }
 
+static unsigned seen10,seen100;
+static int hasRate(float);
 static int mock_qrtr_send(void *ctx, const uint8_t *pkt, uint32_t len)
 {
     (void)ctx;
     CHECK(len <= sizeof gLastTx);
     memcpy(gLastTx, pkt, len);
     gLastTxLen = len;
+    if(hasRate(10))seen10++;
+    if(hasRate(100))seen100++;
     gTxCount++;
     return 0;
 }
@@ -548,6 +552,13 @@ static void pickup_ack(uint16_t txn,uint16_t result,uint16_t error) {
 extern volatile int32_t soc_sns_aux[5][6];
 extern void soc_aux_step(void);
 extern int soc_aux_read(unsigned,uint32_t*);
+static unsigned delivered[2];
+void soc_motion_ready(unsigned i){CHECK(i<2);delivered[i]++;}
+static int hasRate(float hz){
+    uint32_t word=f32_bits(hz);
+    for(unsigned i=44;i+4<=gLastTxLen;i++)if(!memcmp(gLastTx+i,&word,4))return 1;
+    return 0;
+}
 static int testCall; int soc_voice_lease(void){return testCall;} void soc_aux_wake(void){} static int signals; void soc_lift_signal(void){signals++;}
 static void motion_test(void){
     uint8_t pb[200];
@@ -562,7 +573,7 @@ static void motion_test(void){
     feed_ind_pb(5,17,pb,n);
     CHECK(gTxCount==6);
     feed_ind_pb(5,16,pb,n);
-    CHECK(gTxCount==7 && decode_last_tx_msgid()==QSH_MSGID_STD_SENSOR_CFG);
+    CHECK(gTxCount==7 && decode_last_tx_msgid()==QSH_MSGID_STD_SENSOR_CFG && hasRate(100));
     feed_ind_pb(5,16,pb,n);
     CHECK(gTxCount==7);
     n=build_suid_event_pb(pb,sizeof pb,"ambient_light",als);
@@ -577,7 +588,7 @@ static void motion_test(void){
     CHECK(soc_aux_read(0,frame)==1 && frame[0]==101 && frame[4]==f32_bits(-2.0f));
     n=vector_event(pb,sizeof pb,accel,0x7fc00000u,0);
     feed_ind_pb(5,16,pb,n);
-    CHECK(soc_sns_aux[0][1]==101);
+    CHECK(soc_sns_aux[0][1]==101 && delivered[0]==101);
     const QshSuid back={11,12}, prox={13,14};
     n=build_suid_event_pb(pb,sizeof pb,"ambient_light_back",back);
     feed_ind_pb(5,16,pb,n);
@@ -592,7 +603,8 @@ static void motion_test(void){
     CHECK(soc_aux_read(3,frame)==1 && frame[2]==2 && frame[3]==1);
     CHECK(gBlUpdates==0);
     sheng_als_notify_display(0); soc_aux_step(); soc_aux_step();
-    CHECK(gTxCount==12 && decode_last_tx_msgid()==QSH_MSGID_CLIENT_DISABLE_REQ);
+    CHECK(seen10==1 && seen100==1);
+    CHECK(gTxCount==13 && decode_last_tx_msgid()==QSH_MSGID_CLIENT_DISABLE_REQ);
     feed_ind_pb(5,16,pb,n);
     CHECK(soc_aux_read(0,frame) && soc_aux_read(3,frame) && soc_sns_aux[3][1]==2);
     extern uint32_t soc_lift_stamp(void);
@@ -607,7 +619,8 @@ static void motion_test(void){
         CHECK((soc_lift_stamp()!=0)==(blocked==2));
     }
     sheng_als_notify_display(1);soc_aux_step();soc_aux_step();
-    CHECK(gTxCount==15 && signals==1 && soc_aux_read(0,frame));
+    CHECK(seen100==2 && delivered[0]==101);
+    CHECK(gTxCount==17 && signals==1 && soc_aux_read(0,frame));
     n=vector_event(pb,sizeof pb,accel,f32_bits(1.0f),0);
     feed_ind_pb(5,16,pb,n);
     CHECK(soc_aux_read(0,frame)==1 && frame[0]==150 && !soc_lift_stamp());
@@ -627,17 +640,17 @@ static void motion_test(void){
     feed_ind_pb(5,16,pb,n);
     CHECK(gBlUpdates==2 && native_als_stats[1]==1 && !soc_sns_aux[0][0]);
     feed_ctrl(QCOM_QRTR_NEW_SERVER,400,1,5,18);
-    CHECK(gTxCount==21);
+    CHECK(gTxCount==23);
     n=build_suid_event_pb(pb,sizeof pb,"ambient_light_back",als);
     feed_ind_pb(5,18,pb,n);
     n=build_suid_event_pb(pb,sizeof pb,"ambient_light",als);
     feed_ind_pb(5,18,pb,n);
-    CHECK(gTxCount==22 && soc_sns_aux[4][0]==-3);
+    CHECK(gTxCount==24 && soc_sns_aux[4][0]==-3);
     gNowMs+=3100;
     soc_aux_step();soc_aux_step();
-    CHECK(gTxCount==26);
+    CHECK(gTxCount==28);
     sheng_als_notify_display(0);soc_aux_step();
-    CHECK(gTxCount==27);
+    CHECK(gTxCount==29);
     sheng_als_notify_display(1);soc_aux_step();
     n=build_suid_event_pb(pb,sizeof pb,"proximity",prox);
     feed_ind_pb(5,18,pb,n);
@@ -741,6 +754,24 @@ static void motion_test(void){
     CHECK(!soc_pickup[11] && soc_sns_aux[0][0]==3);
     soc_lift_enable(1);soc_aux_step();CHECK(!soc_pickup[11]);
     feed_ctrl(QCOM_QRTR_DEL_SERVER,400,1,5,18);CHECK(!soc_pickup[2]);
+    feed_ctrl(QCOM_QRTR_NEW_SERVER,400,1,5,19);
+    const QshSuid gyro={21,22};
+    n=build_suid_event_pb(pb,sizeof pb,"gyro",gyro);
+    feed_ind_pb(5,19,pb,n);
+    CHECK(decode_last_tx_msgid()==QSH_MSGID_STD_SENSOR_CFG && hasRate(200));
+    n=vector_event(pb,sizeof pb,gyro,f32_bits(0.5f),0);
+    feed_ind_pb(5,19,pb,n);CHECK(delivered[1]==1);
+    sheng_als_notify_display(0);soc_aux_step();
+    feed_ind_pb(5,19,pb,n);CHECK(delivered[1]==1 && soc_sns_aux[1][0]==5);
+    sheng_als_notify_display(1);soc_aux_step();
+    feed_ind_pb(5,19,pb,n);CHECK(delivered[1]==2);
+    const QshSuid mag={31,32};
+    n=build_suid_event_pb(pb,sizeof pb,"mag",mag);
+    feed_ind_pb(5,19,pb,n);
+    CHECK(decode_last_tx_msgid()==QSH_MSGID_STD_SENSOR_CFG && hasRate(10));
+    n=vector_event(pb,sizeof pb,mag,f32_bits(38.0f),0);
+    feed_ind_pb(5,19,pb,n);
+    CHECK(soc_aux_read(2,frame)==1 && frame[3]==f32_bits(38.0f) && delivered[1]==2);
 }
 
 int main(void)

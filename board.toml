@@ -86,6 +86,15 @@ SHIP_MODE = "FALSE"
 BUILDID_STRING = "socrates"
 
 [payload]
+# D94AP 24A446 CoreMotion. Profile 34, standard HID usages for accel/gyro/mag,
+# legacy six-axis and software nine-axis fusion with CLCompass6.
+text_fixups = [
+  "dyld_shared_cache_arm64e.11,2f714,53af019460000036200080526bf4ff17,53af019460000036400480526bf4ff17",
+  "dyld_shared_cache_arm64e.11,3ed0b0,00ff000003000000,2000000073000000",
+  "dyld_shared_cache_arm64e.11,3ed0b8,00ff000009000000,200000007a000000",
+  "dyld_shared_cache_arm64e.11,3ed1d8,00ff00000a000000,200000008b000000",
+  "dyld_shared_cache_arm64e.11,2fc5c,14008052557e81d2158ca2f24f000014,14008052557081d2158ca2f24f000014",
+]
 volume = "SOCRATESESP"
 size_mib = 176
 root_policies = "{tree}/build/sheng-source-storage/root-policies.bin"
