@@ -30,6 +30,8 @@ Redmi K60 Pro（`socrates`，骁龙 8 Gen 2）的 [UniXNU](https://github.com/Un
 
 ## 构建
 
+> 目前自动化打包流程尚未整理
+
 - 设备配置和构建入口见 [board.toml](board.toml) 与 [scripts/package.sh](scripts/package.sh)。指定目标时使用完整的 `ios-27.0.1-24A446`。
 - 固件使用 [uefi-socrates](https://github.com/huoxk/uefi-socrates) 的 [`f4c67d3`](https://github.com/huoxk/uefi-socrates/tree/f4c67d3fe15f61e00888e546769baff7b56d90a3)。按 [UEFI 构建说明](https://github.com/huoxk/uefi-socrates/blob/f4c67d3fe15f61e00888e546769baff7b56d90a3/Building.md) 准备三个本地输入，再用 `--uefi` 或 `UNIXNU_UEFI` 指向检出目录。
 - 依赖版本、本地输入、离线预检和 UFS 补丁见 [构建说明](BUILDING.md)。GitHub Actions 的 package 工作流目前执行预检。

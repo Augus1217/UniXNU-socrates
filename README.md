@@ -30,6 +30,8 @@ Hardware observations below come from local development builds. The public sourc
 
 ## Build
 
+> The automated packaging workflow is still pending.
+
 - Device profile and build entry point are [board.toml](board.toml) and [scripts/package.sh](scripts/package.sh). Use the full OS profile `ios-27.0.1-24A446` when specifying a target.
 - Firmware source is [uefi-socrates](https://github.com/huoxk/uefi-socrates), pinned for this snapshot to [`f4c67d3`](https://github.com/huoxk/uefi-socrates/tree/f4c67d3fe15f61e00888e546769baff7b56d90a3). Its [build guide](https://github.com/huoxk/uefi-socrates/blob/f4c67d3fe15f61e00888e546769baff7b56d90a3/Building.md) lists the three local inputs. Pass the checkout path with `--uefi` or `UNIXNU_UEFI`.
 - See the [build notes (中文)](BUILDING.md) for dependency revisions, local inputs, offline preflight, and the UFS patch. The GitHub Actions package workflow currently runs preflight.
