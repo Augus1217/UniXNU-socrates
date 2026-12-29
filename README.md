@@ -22,7 +22,7 @@ Hardware observations below come from local development builds. The public sourc
 | Bluetooth | ✅ Tested | Bluetooth works on the development build. |
 | Audio and microphone | ✅ Tested | Speaker playback and microphone recording on E16G. |
 | Rotation, proximity and Raise to Wake | ✅ Tested | Screen rotation, blanking during earpiece calls and pickup wake worked on development builds. |
-| [CoreMotion](BUILDING.md#运动传感器) | 🟡 Partial | E16KC delivered accelerometer, gyroscope, magnetometer and device motion updates. Compass heading on cold start and calibration across reboots remain unresolved. |
+| [CoreMotion](BUILDING.md#运动传感器) | ✅ Tested | Accelerometer, gyroscope, magnetometer and device motion callbacks on E16KC. Stock Compass displayed the native calibration prompt on cold start on E16KV. Recalibrate as needed after reboot. |
 | Haptics | ✅ Tested | Home Screen long presses and Settings switches produced feedback on E16IA. |
 | Ambient light | 🟡 Partial | Auto-brightness worked on device. E16IR restored manual control after toggling it. See [per-device inputs and UI integration](BUILDING.md#环境光和自动亮度). |
 | Cellular | 🟡 Partial | Dual-SIM 5G/4G registration, signal bars, and IPA v5.5 mobile data browsing work on the development build (E16NX–E16NY). SMS, IMS, and voice calls remain in development. |

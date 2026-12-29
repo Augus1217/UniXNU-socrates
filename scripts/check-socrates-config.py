@@ -64,10 +64,10 @@ def check(work):
     require({"modem", "modem-dtb", "ipa-firmware", "ipa-gsi", "modem-dsm", "framebuffer"} <= reserved,
             "Missing a Socrates reserved-memory node")
     adt = generate(dtb, board, unique_chip_id="00000001")
-    # Match the five CoreMotion records in the tested D94AP 24A446 device tree.
+    # Match the E16KV CoreMotion table in the tested D94AP 24A446 device tree.
     motion = b"".join(row.encode() + b"\0" for row in board["payload"].get("text_fixups", [])
                       if row.startswith("dyld_shared_cache_arm64e.11,"))
-    require(hashlib.sha256(motion).hexdigest() == "0dff8cccf1cb568318d26a32cc360311fefc31390c3935826c209832a326c71a"
+    require(hashlib.sha256(motion).hexdigest() == "55f817af0699546468dd19dbd724be1bc9db9e713a6590e15fcf03ae7bdeba9d"
             and adt.count(motion) == 1, "Unexpected or missing 24A446 CoreMotion fixups")
     for token in (b"xiaomi,socrates", b"wlan", b"bluetooth", b"closed-loop"):
         require(token + b"\0" in adt, f"Missing ADT entry: {token!r}")

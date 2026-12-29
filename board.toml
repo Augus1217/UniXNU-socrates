@@ -94,6 +94,26 @@ text_fixups = [
   "dyld_shared_cache_arm64e.11,3ed0b8,00ff000009000000,200000007a000000",
   "dyld_shared_cache_arm64e.11,3ed1d8,00ff00000a000000,200000008b000000",
   "dyld_shared_cache_arm64e.11,2fc5c,14008052557e81d2158ca2f24f000014,14008052557081d2158ca2f24f000014",
+  # Keep the calculator while its owner is active. Release it on destruction.
+  "dyld_shared_cache_arm64e.11,b9b54,10622f9110420091,10a22f911fe40239",
+  "dyld_shared_cache_arm64e.11,bb0e8,ff43007940faffb000000091e3190090,68e64239680f0035606640f971000014",
+  "dyld_shared_cache_arm64e.11,bb2b4,606640f9,8dffff17",
+  # Request the native HUD for opted-in north clients still uncalibrated after 1 s.
+  "dyld_shared_cache_arm64e.11,bb0d4,d4be42f9e00314aa0100805264bcf195,0f000014e8e247392874a734600240fd",
+  "dyld_shared_cache_arm64e.11,bb0e4,60010034,05000014",
+  "dyld_shared_cache_arm64e.11,bb0f8,63501891e4830091e10314aa02008052,e1c640fd0038611e01106e1e0020611e",
+  "dyld_shared_cache_arm64e.11,bb108,4500805269b9f195,cd72a7544e3cfd17",
+  "dyld_shared_cache_arm64e.11,a240,00e9ff54,c0745854",
+  # Enable the movement display for com.apple.compass north sessions only.
+  "dyld_shared_cache_arm64e.11,6030,00000000000000000000000000000000,df067ef22002005468e71bb0006543f9",
+  "dyld_shared_cache_arm64e.11,6040,00000000000000000000000000000000,20fcef95cbf1ef95f80300aa780100b4",
+  "dyld_shared_cache_arm64e.11,6050,00000000000000000000000000000000,68e71bb0004545f9420100103506f095",
+  "dyld_shared_cache_arm64e.11,6060,00000000000000000000000000000000,e20300aae00318aafafaef9560000034",
+  "dyld_shared_cache_arm64e.11,6070,00000000000000000000000000000000,28008052e8e20739e80a46396b700014",
+  "dyld_shared_cache_arm64e.11,6080,00000000000000000000000000000000,636f6d2e6170706c652e636f6d706173",
+  "dyld_shared_cache_arm64e.11,6090,0000,7300",
+  # Enter the bundle check at session start, then replay the displaced load.
+  "dyld_shared_cache_arm64e.11,22224,e80a463988000037e806069129208052,838fff1788000037e806069129208052",
 ]
 volume = "SOCRATESESP"
 size_mib = 176
