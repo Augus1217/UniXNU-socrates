@@ -36,6 +36,11 @@
            __atomic_load_n(&native_als_stats[6],__ATOMIC_ACQUIRE)<=0) return -1;
         return __atomic_load_n(&native_als_stats[8],__ATOMIC_ACQUIRE);
     }
+    static int32_t controlLux() {
+        uint32_t rear[7];
+        const int32_t front=lightSample();
+        return socDualLux(front,soc_aux_read(4,rear)>0?rear:nullptr);
+    }
     void report(bool force) {
         uint64_t now=sheng_als_now_ms();
         if (!force && lastPublish && now-lastPublish<66) return;
@@ -150,7 +155,7 @@
                     kind=SocManual; epoch=gen; target=v; retries=0;
                     __atomic_store_n(&gLuxPending,0ull,__ATOMIC_RELEASE);
                     lastRaw=input; ++manualCount; ambient.reset();
-                    choice.manual(v,now,lightSample(),!initial || v==2047);
+                    choice.manual(v,now,controlLux(),!initial || v==2047);
                     save();
                 } else {
                     ++earlyReplays;
@@ -166,7 +171,7 @@
         // Consume raw sensor data even in manual hold. Never replay a queued
         // pre-hold target or use the old single-sample path after handoff.
         if(enabled && desktop && now>=desktop+1500 && !choice.candidate && !repeats) {
-            const int32_t sampleLux=lightSample();
+            const int32_t sampleLux=controlLux();
             if(choice.holding && choice.anchor<0 && sampleLux>=0) choice.anchor=sampleLux;
             ambient.sample(sampleLux,choice.anchor,choice.holding,now);
             if(now>=desktop+4500 && !target && !narrowNits && !firstRise.raw && choice.autoReady(now) &&

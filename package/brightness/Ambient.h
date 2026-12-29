@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #pragma once
 #include "../QcomQshAls.h"
+// Both inputs are millilux. Rear ALS is ON_CHANGE, so a stable reading
+// remains valid until the subscription is cleared. Never lower the front
+// reading or let a rear spotlight alone drive a dark screen to full white.
+static inline int32_t socDualLux(int32_t front,const uint32_t *rear) {
+    if(front<0 || front>100000000 || !rear || !rear[0] || rear[2]!=3 ||
+       rear[6]<1 || rear[6]>3 || rear[3]>100000000) return front;
+    const uint32_t f=uint32_t(front);
+    const uint32_t floor=rear[3]/2;
+    if(floor<=f || floor<5000) return front;
+    const uint32_t cap=2*f+50000;
+    return int32_t(floor<cap?floor:cap);
+}
+
 // Sample the latest ON_CHANGE value on the panel work loop. AOSP uses both a
 // short and a long weighted history and continuous, directional debounce.
 // Units: milliseconds and millilux. No allocation in the event path.
