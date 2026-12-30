@@ -13,19 +13,19 @@ Hardware observations below come from local development builds. The public sourc
 | Feature | Status | Details |
 | --- | --- | --- |
 | Boot | ✅ Tested | Reached the iOS Home Screen on the device. |
-| GPU | 🟡 Partial | Wallpaper and Liquid Glass rendered. Some animations still stutter. DPU direct scanout is disabled in the public configuration. |
+| GPU | ✅ Available | Wallpaper and Liquid Glass work. Some animations still stutter. Development builds support single-layer DPU scanout. Multi-layer composition is unfinished. The public configuration disables direct scanout by default. |
 | Internal display | ✅ Tested | M11 OLED backlight, brightness control after display wake, and 120 Hz refresh. |
 | Storage | ✅ Tested | Native UFS root booted. Experimental parallel reads are disabled by default and await hardware testing. |
 | Touch | ✅ Tested | Goodix touchscreen. |
 | USB-C | ✅ Tested | USB 2.0 device connection to a Mac. Reconnection from the public build and USB host mode remain unverified. |
 | Wi-Fi | 🟡 Partial | Manual association works. Automatic reconnect remains unresolved. |
 | Bluetooth | ✅ Tested | Bluetooth works on the development build. |
-| Audio and microphone | ✅ Tested | Speaker playback and microphone recording on E16G. |
+| Audio and microphone | ✅ Tested | Speaker playback and microphone recording work. |
 | Rotation, proximity and Raise to Wake | ✅ Tested | Screen rotation, blanking during earpiece calls and pickup wake worked on development builds. |
-| [CoreMotion](BUILDING.md#运动传感器) | ✅ Tested | Accelerometer, gyroscope, magnetometer and device motion callbacks on E16KC. Stock Compass displayed the native calibration prompt on cold start on E16KV. Recalibrate as needed after reboot. |
-| Haptics | ✅ Tested | Home Screen long presses and Settings switches produced feedback on E16IA. |
-| Ambient light | 🟡 Partial | E16KZ verified front and rear light sensor fusion for auto-brightness. E16IR restored manual control after toggling it. See [per-device inputs and UI integration](BUILDING.md#环境光和自动亮度). |
-| Cellular | 🟡 Partial | Dual-SIM 5G/4G registration, signal bars, and IPA v5.5 mobile data browsing work on the development build (E16NX–E16NY). SMS, IMS, and voice calls remain in development. |
+| [CoreMotion](BUILDING.md#运动传感器) | ✅ Tested | Accelerometer, gyroscope, magnetometer and device motion callbacks work. Compass can show the native calibration prompt on cold start. Recalibrate as needed after reboot. |
+| Haptics | ✅ Tested | Long-pressing Home Screen icons and toggling Settings switches produce haptic feedback. |
+| Ambient light | ✅ Tested | Auto-brightness combines front and rear sensor readings. The system toggle and manual adjustment work. See [per-device inputs and UI integration](BUILDING.md#环境光和自动亮度). |
+| Cellular | 🟡 Partial | Dual-SIM 5G/4G registration, signal bars, IPA v5.5 mobile data and SMS work. IMS and call audio remain in development. |
 | Hardware video decode | 🚧 In development | The Socrates VPU firmware input has not been pinned. |
 
 ## Build
