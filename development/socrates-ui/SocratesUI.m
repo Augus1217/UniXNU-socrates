@@ -198,24 +198,32 @@ static void shiftDisplayItemsClamped(id statusBar, NSDictionary *regions, NSStri
                                      CGFloat desiredDx, CGFloat dy, CGFloat barWidth) {
     id region = [regions objectForKey:key];
     if (!region) return;
-    id items = getObj(region, "enabledDisplayItems");
-    if (!items) items = getObj(region, "displayItems");
-    if (!items || ![items respondsToSelector:@selector(countByEnumeratingWithState:objects:count:)]) return;
+    id enabledItems = getObj(region, "enabledDisplayItems");
+    id allItems = getObj(region, "displayItems");
+    id measureItems = enabledItems ? enabledItems : allItems;
+    if (!measureItems || ![measureItems respondsToSelector:@selector(countByEnumeratingWithState:objects:count:)]) return;
 
-    NSMutableArray *views = [NSMutableArray array];
+    NSMutableSet *viewSet = [NSMutableSet set];
     CGFloat unionMinX = 1e9;
     CGFloat unionMaxX = -1e9;
-    for (id item in (id<NSFastEnumeration>)items) {
+    for (id item in (id<NSFastEnumeration>)measureItems) {
         id v = getObj(item, "view");
         if (!v) continue;
-        [views addObject:v];
+        [viewSet addObject:v];
         CGRect r = rawRectInView(v, statusBar);
         if (r.size.width > 0.5 && r.size.height > 0.5) {
             if (CGRectGetMinX(r) < unionMinX) unionMinX = CGRectGetMinX(r);
             if (CGRectGetMaxX(r) > unionMaxX) unionMaxX = CGRectGetMaxX(r);
         }
     }
-    if (views.count == 0) return;
+    if (allItems && allItems != measureItems &&
+        [allItems respondsToSelector:@selector(countByEnumeratingWithState:objects:count:)]) {
+        for (id item in (id<NSFastEnumeration>)allItems) {
+            id v = getObj(item, "view");
+            if (v) [viewSet addObject:v];
+        }
+    }
+    if (viewSet.count == 0) return;
 
     CGFloat dx = desiredDx;
     if (desiredDx < 0.0 && unionMinX < 1e8) {
@@ -232,7 +240,7 @@ static void shiftDisplayItemsClamped(id statusBar, NSDictionary *regions, NSStri
         ? CGAffineTransformIdentity
         : CGAffineTransformMakeTranslation(dx, dy);
     SEL setXfSel = sel_registerName("setTransform:");
-    for (id v in views) {
+    for (id v in viewSet) {
         if ([v respondsToSelector:setXfSel] && !CGAffineTransformEqualToTransform(getTransform(v), xf)) {
             ((void (*)(id, SEL, CGAffineTransform))objc_msgSend)(v, setXfSel, xf);
         }
@@ -245,12 +253,21 @@ static void applyStatusBarOffsets(id self) {
         id regionsObj = getObj(self, "regions");
         if (![regionsObj isKindOfClass:[NSDictionary class]]) return;
         NSDictionary *regions = (NSDictionary *)regionsObj;
-        if (sz.width >= 320.0 && sz.width <= 540.0) {
-            shiftDisplayItemsClamped(self, regions, @"leading", -kLeadingShiftXPt, kStatusShiftYPt, sz.width);
-            shiftDisplayItemsClamped(self, regions, @"trailing", kTrailingShiftXPt, kStatusShiftYPt, sz.width);
-        } else {
-            shiftDisplayItemsClamped(self, regions, @"leading", 0.0, 0.0, sz.width);
-            shiftDisplayItemsClamped(self, regions, @"trailing", 0.0, 0.0, sz.width);
+        BOOL portrait = (sz.width >= 320.0 && sz.width <= 540.0);
+        for (id kObj in regions) {
+            if (![kObj isKindOfClass:[NSString class]]) continue;
+            NSString *key = (NSString *)kObj;
+            NSString *low = key.lowercaseString;
+            if ([low containsString:@"expanded"]) continue;
+            if ([low containsString:@"leading"] || [low containsString:@"pill"]) {
+                shiftDisplayItemsClamped(self, regions, key,
+                                         portrait ? -kLeadingShiftXPt : 0.0,
+                                         portrait ? kStatusShiftYPt : 0.0, sz.width);
+            } else if ([low containsString:@"trailing"] || [low containsString:@"systemupdates"]) {
+                shiftDisplayItemsClamped(self, regions, key,
+                                         portrait ? kTrailingShiftXPt : 0.0,
+                                         portrait ? kStatusShiftYPt : 0.0, sz.width);
+            }
         }
     } @catch (__unused NSException *e) {}
 }
@@ -295,8 +312,33 @@ static void hookedBarMoved(id self, SEL _cmd) {
     origBarMoved(self, _cmd);
     if (getObj(self, "window")) {
         rememberBar(self);
+        applyStatusBarOffsets(self);
         scheduleStatusRefresh();
     } else [liveBars removeObject:self];
+}
+
+static void (*origBarUpdateItems)(id, SEL, id, id, id);
+static void hookedBarUpdateItems(id self, SEL _cmd, id data, id style, id anims) {
+    origBarUpdateItems(self, _cmd, data, style, anims);
+    rememberBar(self);
+    applyStatusBarOffsets(self);
+}
+
+static void (*origBarUpdateAnims)(id, SEL, id);
+static void hookedBarUpdateAnims(id self, SEL _cmd, id anims) {
+    origBarUpdateAnims(self, _cmd, anims);
+    rememberBar(self);
+    applyStatusBarOffsets(self);
+}
+
+static void (*origRegionSetItems)(id, SEL, id);
+static void hookedRegionSetItems(id self, SEL _cmd, id items) {
+    origRegionSetItems(self, _cmd, items);
+    id bar = getObj(self, "statusBar");
+    if (bar) {
+        rememberBar(bar);
+        applyStatusBarOffsets(bar);
+    }
 }
 
 // Only run this bounded search at startup/activation, never during a pan.
@@ -393,7 +435,99 @@ static void installDictationStormFix(void) {
     if (ok1 || ok2) gDictHooked = YES;
 }
 
+static const CGFloat kDisplayCornerRadiusMaxPt = 24.0;
+
+static BOOL gClassicModeHooked = NO;
+static BOOL gCornerRadiusHooked = NO;
+
+static BOOL hookedDisablesClassicMode(__unused id self, __unused SEL _cmd) {
+    return YES;
+}
+static long long hookedClassicModeNone(__unused id self, __unused SEL _cmd) {
+    return 0; // SBApplicationClassicModeNone -> native 1440x3200 full screen
+}
+static BOOL hookedIsClassicNo(__unused id self, __unused SEL _cmd) {
+    return NO;
+}
+
+static void installFullScreenHooks(void) {
+    if (gClassicModeHooked) return;
+    Class infoCls = objc_getClass("SBApplicationInfo");
+    Class appCls = objc_getClass("SBApplication");
+    if (!infoCls && !appCls) return;
+    if (infoCls) {
+        hookClassMethodSafe(infoCls, sel_registerName("disablesClassicMode"),
+                            (IMP)hookedDisablesClassicMode, NULL);
+    }
+    if (appCls) {
+        hookClassMethodSafe(appCls, sel_registerName("_defaultClassicMode"),
+                            (IMP)hookedClassicModeNone, NULL);
+        hookClassMethodSafe(appCls, sel_registerName("_classicModeFromSupportedTypes"),
+                            (IMP)hookedClassicModeNone, NULL);
+        hookClassMethodSafe(appCls, sel_registerName("_classicMode"),
+                            (IMP)hookedClassicModeNone, NULL);
+        hookClassMethodSafe(appCls, sel_registerName("classicMode"),
+                            (IMP)hookedClassicModeNone, NULL);
+        hookClassMethodSafe(appCls, sel_registerName("isClassic"),
+                            (IMP)hookedIsClassicNo, NULL);
+    }
+    gClassicModeHooked = YES;
+}
+
+#define SOC_CORNER_HOOK(IDX) \
+    static CGFloat (*origCorner_##IDX)(id, SEL); \
+    static CGFloat hookedCorner_##IDX(id self, SEL _cmd) { \
+        CGFloat r = origCorner_##IDX ? origCorner_##IDX(self, _cmd) : 0.0; \
+        return (r > kDisplayCornerRadiusMaxPt) ? kDisplayCornerRadiusMaxPt : r; \
+    }
+
+SOC_CORNER_HOOK(9)
+SOC_CORNER_HOOK(10)
+
+static CGFloat (*origCornerArg_0)(id, SEL, id);
+static CGFloat hookedCornerArg_0(id self, SEL _cmd, id arg) {
+    CGFloat r = origCornerArg_0 ? origCornerArg_0(self, _cmd, arg) : 0.0;
+    return (r > kDisplayCornerRadiusMaxPt) ? kDisplayCornerRadiusMaxPt : r;
+}
+static CGFloat (*origCornerArg_1)(id, SEL, id);
+static CGFloat hookedCornerArg_1(id self, SEL _cmd, id arg) {
+    CGFloat r = origCornerArg_1 ? origCornerArg_1(self, _cmd, arg) : 0.0;
+    return (r > kDisplayCornerRadiusMaxPt) ? kDisplayCornerRadiusMaxPt : r;
+}
+static CGFloat (*origCornerArg_2)(id, SEL, id);
+static CGFloat hookedCornerArg_2(id self, SEL _cmd, id arg) {
+    CGFloat r = origCornerArg_2 ? origCornerArg_2(self, _cmd, arg) : 0.0;
+    return (r > kDisplayCornerRadiusMaxPt) ? kDisplayCornerRadiusMaxPt : r;
+}
+
+static void installDisplayCornerRadiusHooks(void) {
+    // Only clamp SpringBoard FluidSwitcher transition corner radii so app open/close
+    // animations match K60 Pro's bezel without breaking SBSystemAperture (Dynamic Island)
+    // pill corner radius (which depends on UIScreen._displayCornerRadius).
+    static BOOL done[5] = {0};
+    struct { const char *cls; const char *sel; IMP imp; IMP *orig; } targets[] = {
+        { "SBFluidSwitcherViewController", "displayCornerRadius", (IMP)hookedCorner_9, (IMP *)&origCorner_9 },
+        { "SBSwitcherModifier", "displayCornerRadius", (IMP)hookedCorner_10, (IMP *)&origCorner_10 },
+        { "SBFluidSwitcherViewController", "cornerRadiusForAppLayout:", (IMP)hookedCornerArg_0, (IMP *)&origCornerArg_0 },
+        { "SBFluidSwitcherViewController", "bestSupportedDefaultCornerRadiusForAppLayout:", (IMP)hookedCornerArg_1, (IMP *)&origCornerArg_1 },
+        { "SBFluidSwitcherViewController", "bestSupportedDefaultCornerRadiusForDisplayItem:", (IMP)hookedCornerArg_2, (IMP *)&origCornerArg_2 },
+    };
+    for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+        if (done[i]) continue;
+        Class cls = objc_getClass(targets[i].cls);
+        SEL sel = sel_registerName(targets[i].sel);
+        if (cls && class_getInstanceMethod(cls, sel)) {
+            if (hookClassMethodSafe(cls, sel, targets[i].imp, targets[i].orig)) {
+                done[i] = YES;
+            }
+        }
+    }
+    gCornerRadiusHooked = YES;
+}
+
 static void installHooks(void) {
+    installFullScreenHooks();
+    installDisplayCornerRadiusHooks();
     if (!gStatusProviderHooked) {
         Class cls = objc_getClass("STUIStatusBarVisualProvider_DynamicSplit");
         if (cls) {
@@ -407,9 +541,22 @@ static void installHooks(void) {
         if (cls) {
             gStatusBarHooked = hookClassMethodSafe(cls, sel_registerName("layoutSubviews"),
                                 (IMP)hookedStatusBarLayout, (IMP *)&origStatusBarLayout);
-            if (gStatusBarHooked)
+            if (gStatusBarHooked) {
                 hookClassMethodSafe(cls, sel_registerName("didMoveToWindow"),
                                     (IMP)hookedBarMoved, (IMP *)&origBarMoved);
+                SEL updItems = sel_registerName("_updateDisplayedItemsWithData:styleAttributes:extraAnimations:");
+                if (class_getInstanceMethod(cls, updItems))
+                    hookClassMethodSafe(cls, updItems, (IMP)hookedBarUpdateItems, (IMP *)&origBarUpdateItems);
+                SEL updAnims = sel_registerName("updateWithAnimations:");
+                if (class_getInstanceMethod(cls, updAnims))
+                    hookClassMethodSafe(cls, updAnims, (IMP)hookedBarUpdateAnims, (IMP *)&origBarUpdateAnims);
+            }
+        }
+        Class regCls = objc_getClass("STUIStatusBarRegion");
+        if (regCls) {
+            SEL setItems = sel_registerName("setDisplayItems:");
+            if (class_getInstanceMethod(regCls, setItems))
+                hookClassMethodSafe(regCls, setItems, (IMP)hookedRegionSetItems, (IMP *)&origRegionSetItems);
         }
     }
     if (!gContainerHooked) {
