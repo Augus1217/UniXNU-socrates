@@ -764,6 +764,16 @@ void native_legacy_display_late_probe(void) {
                 const uint32_t dotsPerInch=294;
                 if(OSData *pitch=OSData::withBytes(&dotsPerInch,sizeof(dotsPerInch))){nub->setProperty("dot-pitch",pitch);pitch->release();}
             }
+#else
+            // Socrates OLED 1440 x 3200, 6.67 inches. IOMFB expects four LE bytes.
+            if (video.v_width == 1440 && video.v_height == 3200) {
+                const uint32_t panelPPI = 526;
+                OSData *pitch = OSData::withBytes(&panelPPI, sizeof(panelPPI));
+                if (pitch) {
+                    nub->setProperty("dot-pitch", pitch);
+                    pitch->release();
+                }
+            }
 #endif
             nubAttached=nub->attach(parent);if(nubAttached)nubStarted=nub->start(parent);
             if(nubStarted) {
