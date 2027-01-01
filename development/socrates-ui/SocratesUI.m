@@ -590,8 +590,16 @@ static void installHooks(void) {
 
 #include "Slider.inc"
 #include "Rotation.inc"
+#include "CallRoute.inc"
 
 __attribute__((constructor)) static void socratesUIInit(void) {
+    const char *prog = getprogname();
+    if((prog && !strcmp(prog,"InCallService")) ||
+       (objc_getClass("PHAudioDeviceController") && [NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.InCallService"])){
+        NSLog(@"[SocRoute] loaded=1");
+        for(int t=0;t<10;t++)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,t*500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{socCallSetup();});
+        return;
+    }
     @autoreleasepool {
         if (!objc_getClass("UIWindow")) return;
         dispatch_async(dispatch_get_main_queue(), ^{

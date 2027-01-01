@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <stdint.h>
 static int socReceiver(int nativeReceiver,int external,int speaker,int stage,int dspSpeaker) {
-    if(external || speaker || (stage==10 && dspSpeaker!=0))return 0;
+    if(external)return 0;
+    if(stage==10)return dspSpeaker==0;
+    if(speaker)return 0;
     return nativeReceiver || (stage==10 && dspSpeaker==0);
 }
 typedef struct {uint32_t start; int pending;} SocNearFilter;

@@ -187,12 +187,45 @@ QcomQrtr *sheng_qrtr_handle(void)
     return &gQrtr;
 }
 
+
+volatile uint32_t socrates_adsp_servreg[4] = {0};
+
+static void adspServregNotif(void *ctx, QcomQrtr *router, uint32_t port, uint32_t node,
+                             uint32_t from, const uint8_t *data, uint32_t length)
+{
+    (void)ctx;
+    QcomQmiMessage m;
+    if (qcom_qmi_parse(data, length, &m) || m.type != QCOM_QMI_REQUEST) return;
+    socrates_adsp_servreg[0] = socrates_adsp_servreg[0] + 1;
+    socrates_adsp_servreg[2] = m.message;
+    uint8_t out[32] = {0};
+    out[0] = QCOM_QMI_RESPONSE;
+    out[1] = (uint8_t)m.transaction;
+    out[2] = (uint8_t)(m.transaction >> 8);
+    out[3] = (uint8_t)m.message;
+    out[4] = (uint8_t)(m.message >> 8);
+    uint32_t at = 7;
+    out[at++] = 0x02; out[at++] = 4; out[at++] = 0;
+    out[at++] = 0; out[at++] = 0; out[at++] = 0; out[at++] = 0;
+    if (m.message == 0x0020u || m.message == 0x0021u) {
+        if (m.message == 0x0020u) socrates_adsp_servreg[3] = socrates_adsp_servreg[3] + 1;
+        out[at++] = 0x10; out[at++] = 4; out[at++] = 0;
+        out[at++] = 0xFF; out[at++] = 0xFF; out[at++] = 0xFF; out[at++] = 0x1F; // SERVREG UP, not UNINIT
+    }
+    const uint16_t payLen = (uint16_t)(at - 7);
+    out[5] = (uint8_t)payLen;
+    out[6] = (uint8_t)(payLen >> 8);
+    if (!qcom_qrtr_send_data(router, port, node, from, out, at))
+        socrates_adsp_servreg[1] = socrates_adsp_servreg[1] + 1;
+}
+
 void sheng_qrtr_start(void)
 {
     static const ShengAdspClient client = {linkState, linkReceive};
     __atomic_store_n(&gServlocAns, 0u, __ATOMIC_RELEASE);
     qcom_qrtr_init(&gQrtr, kLocalNode, send, NULL);
     qcom_qrtr_add_service(&gQrtr, QCOM_SERVLOC_SERVICE, QCOM_SERVLOC_INSTANCE, kLocatorPort, locator, NULL);
+    qcom_qrtr_add_service(&gQrtr, 0x42u, 0xb401u, 0x400du, adspServregNotif, NULL);
     if (&sheng_als_attach) sheng_als_attach();
     if (&sheng_als_enabled && sheng_als_enabled()) {
         if (&sheng_tftp_attach) sheng_tftp_attach();

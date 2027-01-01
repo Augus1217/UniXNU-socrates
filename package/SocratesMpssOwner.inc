@@ -506,8 +506,60 @@ void mpssTftpLog(void *, const char *op, const char *path, uint32_t, uint32_t) {
     else if (op[0] == 'W') mpssTftpNote("W", path);
 }
 
-void mpssTftpRx(void *, QcomQrtr *, uint32_t port, uint32_t node, uint32_t from_port,
+
+extern "C" { volatile uint32_t socrates_mpss_servreg[4] = {}; volatile uint32_t socrates_mpss_missed[10] = {}; }
+
+static constexpr uint32_t kServregAudioPort = 0x400cu;
+static bool gServregAnnounced = false;
+
+static void mpssAnnounceServreg(QcomQrtr *router) {
+    if (!router || !router->send || !router->hello_received || gServregAnnounced) return;
+    const uint32_t pkt[13] = {
+        1u, QCOM_QRTR_NEW_SERVER, router->local_node, QCOM_QRTR_PORT_CTRL,
+        0u, 20u, router->remote_node, QCOM_QRTR_PORT_CTRL,
+        QCOM_QRTR_NEW_SERVER, 0x42u, 0x4a01u, router->local_node, kServregAudioPort,
+    };
+    if (!router->send(router->send_context, reinterpret_cast<const uint8_t *>(pkt), sizeof pkt)) {
+        router->tx_packets++;
+        gServregAnnounced = true;
+    }
+}
+
+void mpssServregNotifReceive(void *, QcomQrtr *router, uint32_t port, uint32_t node,
+                             uint32_t from, const uint8_t *data, uint32_t length) {
+    QcomQmiMessage m;
+    if (qcom_qmi_parse(data, length, &m) || m.type != QCOM_QMI_REQUEST) return;
+    socrates_mpss_servreg[0] = socrates_mpss_servreg[0] + 1;
+    socrates_mpss_servreg[2] = m.message;
+    uint8_t out[32] = {0};
+    out[0] = QCOM_QMI_RESPONSE;
+    out[1] = static_cast<uint8_t>(m.transaction);
+    out[2] = static_cast<uint8_t>(m.transaction >> 8);
+    out[3] = static_cast<uint8_t>(m.message);
+    out[4] = static_cast<uint8_t>(m.message >> 8);
+    uint32_t at = 7;
+    // TLV 0x02: qmi_response_type_v01 = {result=0, error=0}
+    out[at++] = 0x02; out[at++] = 4; out[at++] = 0;
+    out[at++] = 0; out[at++] = 0; out[at++] = 0; out[at++] = 0;
+    if (m.message == 0x0020u || m.message == 0x0021u) {
+        if (m.message == 0x0020u) socrates_mpss_servreg[3] = socrates_mpss_servreg[3] + 1;
+        // TLV 0x10: curr_state = SERVREG_NOTIF_SERVICE_STATE_UP_V01 (0x1FFFFFFF)
+        out[at++] = 0x10; out[at++] = 4; out[at++] = 0;
+        out[at++] = 0xFF; out[at++] = 0xFF; out[at++] = 0xFF; out[at++] = 0x1F; // SERVREG UP, not UNINIT
+    }
+    const uint16_t payLen = static_cast<uint16_t>(at - 7);
+    out[5] = static_cast<uint8_t>(payLen);
+    out[6] = static_cast<uint8_t>(payLen >> 8);
+    if (!qcom_qrtr_send_data(router, port, node, from, out, at))
+        socrates_mpss_servreg[1] = socrates_mpss_servreg[1] + 1;
+}
+
+void mpssTftpRx(void *, QcomQrtr *router, uint32_t port, uint32_t node, uint32_t from_port,
                 const uint8_t *data, uint32_t length) {
+    if (port == kServregAudioPort) {
+        mpssServregNotifReceive(nullptr, router, port, node, from_port, data, length);
+        return;
+    }
 #ifndef SOCRATES_MPSS_CONTROL_ONLY
     if (gMpssBbConfigured && port >= 0x4311u && port <= 0x43ffu && &socrates_ims_qrtr) {
         if (&socrates_mpss_bb) socrates_mpss_bb[4] = socrates_mpss_bb[4] + 1;
@@ -545,6 +597,7 @@ void mpssServlocReceive(void *, QcomQrtr *router, uint32_t port, uint32_t node,
     socrates_mpss_host_svc[0] = socrates_mpss_host_svc[0] + 1;
     if (n && !qcom_qrtr_send_data(router, port, node, from, out, n))
         socrates_mpss_host_svc[1] = socrates_mpss_host_svc[1] + 1;
+    mpssAnnounceServreg(router);
 }
 
 struct MpssDhmsClient {
