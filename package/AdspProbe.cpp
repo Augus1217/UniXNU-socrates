@@ -516,6 +516,11 @@ void pumpSends() {
 }
 
 // ---- the bring-up ----
+constexpr uint32_t kSleepMaskDoorbells[3] = {
+    (QCOM_IPCC_CLIENT_LPASS << 16) | QCOM_IPCC_SIGNAL_SMP2P,
+    (QCOM_IPCC_CLIENT_LPASS << 16) | QCOM_IPCC_SIGNAL_GLINK_QMP,
+    (QCOM_IPCC_CLIENT_AOP << 16) | QCOM_IPCC_SIGNAL_GLINK_QMP,
+};
 bool gIrq;
 bool attachIrqs() {
     if (!armcpu_spi_attach) return false;
@@ -527,10 +532,7 @@ bool attachIrqs() {
     }
     if (rc) {fail(StDoorbells, rc); return false;}
     if (armcpu_spi_attach(32 + kSpiRsc, false, rscIrq, nullptr, nullptr, nullptr)) native_adsp_stats[15] |= 0x80 << 16;
-    const uint32_t enable[3] = {qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_SMP2P),
-                                qcom_ipcc_id(QCOM_IPCC_CLIENT_LPASS, QCOM_IPCC_SIGNAL_GLINK_QMP),
-                                qcom_ipcc_id(QCOM_IPCC_CLIENT_AOP, QCOM_IPCC_SIGNAL_GLINK_QMP)};
-    for (uint32_t id : enable) wr(gIpcc, QCOM_IPCC_RECV_ENABLE, id);
+    for (uint32_t id : kSleepMaskDoorbells) wr(gIpcc, QCOM_IPCC_RECV_ENABLE, id);
     gIrq = true;
     return true;
 }
@@ -755,3 +757,22 @@ extern "C" void sheng_adsp_probe(void) {
 
 extern "C" void soc_aux_wake(void);
 extern "C" void soc_aux_wake(void) {wake(kEvSend);}
+
+// S3 platform sleep IPCC filter: mask ADSP/AOP doorbells so only Modem (client 2) wakes CPU0 on SPI 229.
+extern "C" int socrates_ipcc_sleep_enter(void) {
+    if (!gIpcc.va || !gIrq) return 0;
+    for (uint32_t id : kSleepMaskDoorbells) wr(gIpcc, QCOM_IPCC_RECV_DISABLE, id);
+    return 1;
+}
+extern "C" int socrates_ipcc_sleep_should_wake(void) {
+    if (!gIpcc.va) return 0;
+    const uint32_t id = rd(gIpcc, QCOM_IPCC_RECV_ID);
+    return id != QCOM_IPCC_NONE && (id >> 16) == 2u;
+}
+extern "C" void socrates_ipcc_sleep_leave(void) {
+    if (!gIpcc.va) return;
+    for (uint32_t id : kSleepMaskDoorbells) wr(gIpcc, QCOM_IPCC_RECV_ENABLE, id);
+}
+extern "C" void socrates_ipcc_sleep_resume(void) {
+    if (gIrq) wake(kEvSmp2p | kEvGlink | kEvAop);
+}
