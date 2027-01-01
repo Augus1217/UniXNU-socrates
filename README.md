@@ -25,7 +25,8 @@ Hardware observations below come from local development builds. The public sourc
 | [CoreMotion](BUILDING.md#运动传感器) | ✅ Tested | Accelerometer, gyroscope, magnetometer and device motion callbacks work. Compass can show the native calibration prompt on cold start. Recalibrate as needed after reboot. |
 | Haptics | ✅ Tested | Long-pressing Home Screen icons and toggling Settings switches produce haptic feedback. |
 | Ambient light | ✅ Tested | Auto-brightness combines front and rear sensor readings. The system toggle and manual adjustment work. See [per-device inputs and UI integration](BUILDING.md#环境光和自动亮度). |
-| Cellular | 🟡 Partial | Dual-SIM 5G/4G registration, signal bars, IPA v5.5 mobile data and SMS work. IMS and call audio remain in development. |
+| Cellular | ✅ Tested | Dual-SIM 5G/4G registration, IPA v5.5 mobile data, SMS, and call audio (earpiece, speakerphone toggle, microphone, post-call recording, DTMF keypad tones) work on development builds. SIM 1 VoNR, VoLTE (pure 4G call + data), volatile 5G/4G switching, and 4G signal bars are verified on device. Baseband reports SMS-over-IMS ready; SIM 2 IMS and calls remain untested. |
+| Standby power | 🟡 Partial | iOS S3 deep sleep (`platform-sleep=1`) works: ADSP/AOP IPCC wakes are masked so only the modem, power key, mobile data and Wi-Fi wake the SoC (single sleeps of 70 s+ measured). Overnight drain is being re-measured. |
 | Hardware video decode | 🚧 In development | The Socrates VPU firmware input has not been pinned. |
 
 ## Build
